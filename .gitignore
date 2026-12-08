@@ -1,0 +1,44 @@
+# Environment & secrets
+.env
+backend/.env
+*.env.local
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+
+# Keystores & credentials
+*.jks
+*.keystore
+key.properties
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+
+# Flutter / Android (for when mobile/ is created)
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins*
+mobile/android/.gradle/
+mobile/android/local.properties
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
