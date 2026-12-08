@@ -57,12 +57,39 @@ cd backend
 .\.venv\Scripts\pytest.exe -v
 ```
 
-## 6. USB Android Device Connection (Once Mobile Is Ready)
+## 6. Mobile App Setup & Run (Flutter Android — Phase 1)
 
-Forward the laptop's FastAPI port to a USB-connected Android device:
+- **Verified Toolchain:** Flutter `3.50.2` (Dart `3.14.2`), Android SDK `36.0.0`, Gradle `9.5.0`, AGP `9.3.1`, Kotlin `2.4.20`, Android Studio bundled OpenJDK `25.0.4.1` (Gradle 9.1+ supports Java 25 natively).
+- **Zero-Cost Mapping Stack:** `maplibre_gl: 0.28.1` + OpenFreeMap (`https://tiles.openfreemap.org/styles/liberty`, no API key, no billing card).
+- **Default Backend Base URL (Android Emulator):** `http://10.0.2.2:8000` (configurable via `--dart-define=API_BASE_URL=...`).
+
+### Run on Android Emulator (`emulator-5554`)
+
+1. Start the FastAPI backend in Terminal 1:
+   ```powershell
+   cd backend
+   .\run_local.ps1
+   ```
+2. Run the Flutter app in Terminal 2:
+   ```powershell
+   cd mobile
+   flutter pub get
+   flutter run -d emulator-5554
+   ```
+3. Override configuration if needed (e.g., physical USB phone with `adb reverse tcp:8000 tcp:8000`):
+   ```powershell
+   adb reverse tcp:8000 tcp:8000
+   flutter run --dart-define=API_BASE_URL=http://127.0.0.1:8000
+   ```
+
+### Format, Analyze, Test & Build Debug APK
 
 ```powershell
-adb reverse tcp:8000 tcp:8000
+cd mobile
+dart format --output=none --set-exit-if-changed lib test
+flutter analyze
+flutter test
+flutter build apk --debug
 ```
 
 ## 7. Security & Git Hygiene Checklist
@@ -70,3 +97,4 @@ adb reverse tcp:8000 tcp:8000
 - [.gitignore](file:///c:/Users/Admin/Desktop/MainPro/MainProject/.gitignore) excludes `.env`, `backend/.env`, `.venv/`, `*.db`, `*.sqlite*`, keystores, and Firebase credentials.
 - Never commit `backend/.env` or print API keys in terminal logs.
 - Developer quota override (`X-RouteWise-Debug-Quota-Override: true`) is honored **only** when `APP_ENV=development`, `DEBUG=true`, and `ALLOW_DEBUG_QUOTA_OVERRIDE=true`.
+

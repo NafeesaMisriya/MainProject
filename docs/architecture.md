@@ -60,3 +60,18 @@ flowchart TB
   - `google_stub.py`: Disabled-by-default Google Maps Platform stubs.
   - `registry.py`: Config-driven `ProviderRegistry`.
 - `app/api/v1/health.py`: `GET /api/v1/health` reporting live DB check, non-secret provider readiness, active safety flags, cache stats, and budget snapshot.
+
+## 3. Mobile Module Layout (`mobile/` — Phase 1 Implemented)
+
+- `lib/main.dart`: `ProviderScope` root entry point.
+- `lib/app/`: `RouteWiseApp` (`app.dart`) and Material 3 light/dark themes (`theme/app_theme.dart`).
+- `lib/core/config/app_config.dart`: Compile-time environment configuration via `--dart-define` (`API_BASE_URL` defaulting to `http://10.0.2.2:8000`, `MAP_STYLE_URL` defaulting to OpenFreeMap Liberty).
+- `lib/core/errors/app_exception.dart`: Typed `NetworkException` and `BackendException` mapped cleanly from `DioException`.
+- `lib/core/logging/app_logger.dart`: Structured logger redacting tokens/API keys and `>2`-decimal coordinates.
+- `lib/core/network/api_client.dart`: Configured `Dio` provider with request/response/error logging and debug-only quota override header support.
+- `lib/data/models/health_status.dart` & `lib/data/repositories/health_repository.dart`: Typed `GET /api/v1/health` integration matching the FastAPI backend contract.
+- `lib/features/map/`:
+  - `providers/map_foundation_provider.dart`: Riverpod state tracking MapLibre style load and backend health check with retry.
+  - `presentation/home_map_screen.dart`: Full-screen `MapLibreMap` (`maplibre_gl: 0.28.1`) rendering OpenFreeMap vector tiles, compact top `BackendStatusBanner`, and mandatory visible corner `AttributionBadge` (`© OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors` + ODbL dialog).
+
+
