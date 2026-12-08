@@ -1,0 +1,69 @@
+"""Recommendation request and response schemas."""
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.schemas.common import GeoPoint
+from app.schemas.place import CanonicalPlace
+from app.schemas.preferences import UserPreferencesSchema
+
+
+class ExploreRequest(BaseModel):
+    """Explore-mode discovery request (no destination required)."""
+
+    current_location: GeoPoint
+    radius_meters: int | None = Field(default=None, ge=250, le=50000)
+    categories: list[str] | None = None
+    focus_category: str | None = None
+    focus_attribute: str | None = None
+    preferences: UserPreferencesSchema | None = None
+    previously_shown_place_ids: list[str] = Field(default_factory=list)
+    limit: int = Field(default=15, ge=1, le=50)
+
+
+class RouteRecommendationRequest(BaseModel):
+    """Destination-mode route-aware discovery request."""
+
+    current_location: GeoPoint
+    destination: GeoPoint
+    encoded_polyline: str | None = None
+    categories: list[str] | None = None
+    max_detour_minutes: int = Field(default=15, ge=1, le=120)
+    preferences: UserPreferencesSchema | None = None
+    previously_shown_place_ids: list[str] = Field(default_factory=list)
+    limit: int = Field(default=15, ge=1, le=50)
+
+
+class ScoreComponent(BaseModel):
+    """Explainable individual score contribution."""
+
+    factor: str
+    weight: float
+    value: float
+    reason: str | None = None
+
+
+class RecommendationItem(BaseModel):
+    """Ranked recommendation returned to the mobile app."""
+
+    place: CanonicalPlace
+    score: float = Field(ge=0.0, le=1.0)
+    reasons: list[str] = Field(default_factory=list)
+    score_breakdown: list[ScoreComponent] = Field(default_factory=list)
+    detour_minutes: float | None = None
+    detour_distance_meters: float | None = None
+
+
+class RecommendationFeedResponse(BaseModel):
+    """Unified recommendation feed payload for Explore and Destination modes."""
+
+    mode: Literal["explore", "destination"]
+    generated_at: datetime
+    recommendations: list[RecommendationItem] = Field(default_factory=list)
+    limited_mode: bool = False
+    limited_reason: str | None = None
+    provider_used: str
+    attribution: str
+
