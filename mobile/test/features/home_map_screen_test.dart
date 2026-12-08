@@ -1,13 +1,18 @@
 import 'package:dio/dio.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:routewise/app/app.dart';
 import 'package:routewise/core/config/app_config.dart';
 import 'package:routewise/core/errors/app_exception.dart';
+import 'package:routewise/core/location/location_models.dart';
+import 'package:routewise/core/location/location_service.dart';
 import 'package:routewise/data/models/health_status.dart';
 import 'package:routewise/data/repositories/health_repository.dart';
+
+import 'location_provider_test.dart';
 
 class _FakeHealthRepository extends HealthRepository {
   _FakeHealthRepository(this._onFetch) : super(Dio());
@@ -26,6 +31,9 @@ void main() {
   testWidgets(
     'renders map foundation, OpenFreeMap attribution, and healthy backend banner',
     (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'routewise_onboarding_completed': true,
+      });
       String? capturedStyleUrl;
       var styleNotified = false;
       final fakeRepo = _FakeHealthRepository(
@@ -39,10 +47,21 @@ void main() {
           flags: <String, bool>{},
         ),
       );
+      final fakeLocation = FakeLocationService(
+        currentFix: UserLocation(
+          latitude: 10.0,
+          longitude: 76.0,
+          accuracyMeters: 12.0,
+          timestamp: DateTime.now(),
+        ),
+      );
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [healthRepositoryProvider.overrideWithValue(fakeRepo)],
+          overrides: [
+            healthRepositoryProvider.overrideWithValue(fakeRepo),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
           child: RouteWiseApp(
             mapBuilder: (context, styleUrl, onStyleLoaded) {
               capturedStyleUrl = styleUrl;
@@ -80,6 +99,9 @@ void main() {
   testWidgets(
     'shows recoverable error banner with Retry when backend is unreachable',
     (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'routewise_onboarding_completed': true,
+      });
       var shouldFail = true;
       final fakeRepo = _FakeHealthRepository(() async {
         if (shouldFail) {
@@ -97,10 +119,21 @@ void main() {
           flags: <String, bool>{},
         );
       });
+      final fakeLocation = FakeLocationService(
+        currentFix: UserLocation(
+          latitude: 10.0,
+          longitude: 76.0,
+          accuracyMeters: 15.0,
+          timestamp: DateTime.now(),
+        ),
+      );
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [healthRepositoryProvider.overrideWithValue(fakeRepo)],
+          overrides: [
+            healthRepositoryProvider.overrideWithValue(fakeRepo),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
           child: RouteWiseApp(
             mapBuilder: (context, styleUrl, onStyleLoaded) {
               return const ColoredBox(

@@ -60,18 +60,22 @@ flowchart TB
   - `google_stub.py`: Disabled-by-default Google Maps Platform stubs.
   - `registry.py`: Config-driven `ProviderRegistry`.
 - `app/api/v1/health.py`: `GET /api/v1/health` reporting live DB check, non-secret provider readiness, active safety flags, cache stats, and budget snapshot.
+- `app/api/v1/preferences.py`: `GET /api/v1/preferences` and `PUT /api/v1/preferences` persisting configurable user preferences in SQLite (`users` + `user_preferences`) with sensible defaults when missing.
 
-## 3. Mobile Module Layout (`mobile/` — Phase 1 Implemented)
+## 3. Mobile Module Layout (`mobile/` — Phases 1–2 Implemented)
 
 - `lib/main.dart`: `ProviderScope` root entry point.
-- `lib/app/`: `RouteWiseApp` (`app.dart`) and Material 3 light/dark themes (`theme/app_theme.dart`).
+- `lib/app/`: `RouteWiseApp` (`app.dart` routing first-launch onboarding vs map) and Material 3 light/dark themes (`theme/app_theme.dart`).
 - `lib/core/config/app_config.dart`: Compile-time environment configuration via `--dart-define` (`API_BASE_URL` defaulting to `http://10.0.2.2:8000`, `MAP_STYLE_URL` defaulting to OpenFreeMap Liberty).
 - `lib/core/errors/app_exception.dart`: Typed `NetworkException` and `BackendException` mapped cleanly from `DioException`.
 - `lib/core/logging/app_logger.dart`: Structured logger redacting tokens/API keys and `>2`-decimal coordinates.
 - `lib/core/network/api_client.dart`: Configured `Dio` provider with request/response/error logging and debug-only quota override header support.
-- `lib/data/models/health_status.dart` & `lib/data/repositories/health_repository.dart`: Typed `GET /api/v1/health` integration matching the FastAPI backend contract.
+- `lib/core/location/`: Abstract `LocationService` + foreground-only `GeolocatorLocationService` (`geolocator: 14.2.0`) and typed `UserLocation` / `LocationStatus` models (approximate & stale detection).
+- `lib/data/models/` & `lib/data/repositories/`: Typed `HealthStatus` (`health_repository.dart`) and `UserPreferences` (`preferences_repository.dart` backed by `shared_preferences: 2.5.6` + best-effort backend sync).
+- `lib/features/onboarding/`, `lib/features/preferences/`, `lib/features/settings/`: First-launch onboarding (foreground location rationale + safety reminder + configurable category/radius/price/voice prefs), Riverpod `PreferencesNotifier`, and Settings screen (edit, reset, clear local data, permission guidance).
+- `lib/features/location/`: `LocationNotifier` state machine (`checking`, `permissionDenied`, `permissionDeniedForever`, `serviceDisabled`, `unavailable`, `ready`) + `LocationRecoveryCard` with actionable recovery buttons.
 - `lib/features/map/`:
   - `providers/map_foundation_provider.dart`: Riverpod state tracking MapLibre style load and backend health check with retry.
-  - `presentation/home_map_screen.dart`: Full-screen `MapLibreMap` (`maplibre_gl: 0.28.1`) rendering OpenFreeMap vector tiles, compact top `BackendStatusBanner`, and mandatory visible corner `AttributionBadge` (`© OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors` + ODbL dialog).
+  - `presentation/home_map_screen.dart`: Full-screen `MapLibreMap` (`maplibre_gl: 0.28.1`) rendering OpenFreeMap vector tiles, live foreground location indicator + recenter FAB, `LocationRecoveryCard`, `BackendStatusBanner`, Settings access, and mandatory visible corner `AttributionBadge`.
 
 
