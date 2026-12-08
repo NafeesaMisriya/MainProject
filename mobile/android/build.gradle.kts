@@ -17,6 +17,13 @@ subprojects {
 }
 subprojects {
     project.evaluationDependsOn(":app")
+    plugins.withId("com.android.library") {
+        extensions.configure<com.android.build.api.variant.LibraryAndroidComponentsExtension> {
+            finalizeDsl { ext ->
+                ext.ndkVersion = "30.0.16248370"
+            }
+        }
+    }
 }
 
 tasks.register<Delete>("clean") {
