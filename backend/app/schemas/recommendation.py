@@ -18,6 +18,9 @@ class ExploreRequest(BaseModel):
     categories: list[str] | None = None
     focus_category: str | None = None
     focus_attribute: str | None = None
+    context_preset: str | None = None
+    trip_purpose: str | None = None
+    local_hour: int | None = Field(default=None, ge=0, le=23)
     preferences: UserPreferencesSchema | None = None
     previously_shown_place_ids: list[str] = Field(default_factory=list)
     limit: int = Field(default=15, ge=1, le=50)

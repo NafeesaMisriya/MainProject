@@ -61,8 +61,10 @@ flowchart TB
   - `registry.py`: Config-driven `ProviderRegistry`.
 - `app/api/v1/health.py`: `GET /api/v1/health` reporting live DB check, non-secret provider readiness, active safety flags, cache stats, and budget snapshot.
 - `app/api/v1/preferences.py`: `GET /api/v1/preferences` and `PUT /api/v1/preferences` persisting configurable user preferences in SQLite (`users` + `user_preferences`) with sensible defaults when missing.
+- `app/api/v1/recommendations.py`, `places.py`, `feedback.py`: `POST /api/v1/recommendations/explore`, `POST /api/v1/recommendations/more`, `GET /api/v1/places/{place_id}`, `POST /api/v1/feedback/recommendations`, `GET/DELETE /api/v1/saved-places`, and `DELETE /api/v1/feedback/dismissed`.
+- `app/services/discovery_service.py`, `recommendation_engine.py`, `ranking_service.py`: Geohash (precision 6) TTL cache, per-user/per-provider budget guard, dev-only Overpass fallback, deduplication, deterministic open-data-aware scoring (neutral `0.5` for missing ratings/hours, Bayesian rating adjustment, time/trip-purpose context, adaptive feedback affinity), and category diversity ranking.
 
-## 3. Mobile Module Layout (`mobile/` — Phases 1–2 Implemented)
+## 3. Mobile Module Layout (`mobile/` — Phases 1–3 Implemented)
 
 - `lib/main.dart`: `ProviderScope` root entry point.
 - `lib/app/`: `RouteWiseApp` (`app.dart` routing first-launch onboarding vs map) and Material 3 light/dark themes (`theme/app_theme.dart`).

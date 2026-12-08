@@ -1,16 +1,23 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' hide UserLocation;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:routewise/core/config/app_config.dart';
 import 'package:routewise/core/location/location_models.dart';
+import 'package:routewise/data/models/recommendation.dart';
+import 'package:routewise/features/debug_panel/debug_panel_sheet.dart';
+import 'package:routewise/features/explore/providers/explore_provider.dart';
 import 'package:routewise/features/location/presentation/location_recovery_card.dart';
 import 'package:routewise/features/location/providers/location_provider.dart';
 import 'package:routewise/features/map/presentation/widgets/attribution_badge.dart';
 import 'package:routewise/features/map/presentation/widgets/backend_status_banner.dart';
 import 'package:routewise/features/map/providers/map_foundation_provider.dart';
+import 'package:routewise/features/preferences/providers/preferences_provider.dart';
+import 'package:routewise/features/recommendations/presentation/explore_bottom_panel.dart';
+import 'package:routewise/features/recommendations/presentation/place_details_sheet.dart';
 import 'package:routewise/features/settings/presentation/settings_screen.dart';
 
 typedef MapCanvasBuilder = Widget Function(
@@ -19,8 +26,8 @@ typedef MapCanvasBuilder = Widget Function(
   VoidCallback onStyleLoaded,
 );
 
-/// Phase 1 + Phase 2 map screen: MapLibre + OpenFreeMap, live foreground location,
-/// recovery states, backend health status, and settings access.
+/// Main map screen: MapLibre + OpenFreeMap, live foreground location,
+/// proactive Explore mode markers & recommendation cards, and settings access.
 class HomeMapScreen extends ConsumerStatefulWidget {
   const HomeMapScreen({super.key, this.mapBuilder});
 
@@ -40,6 +47,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
 
   MapLibreMapController? _mapController;
   bool _hasCenteredOnUser = false;
+  bool _styleLoaded = false;
 
   @override
   void initState() {
@@ -51,15 +59,53 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     });
   }
 
-  void _centerOnLocation(UserLocation location) {
+  void _centerOnLatLng(double lat, double lng, {double zoom = 14.5}) {
     final controller = _mapController;
     if (controller == null) return;
     controller.animateCamera(
       CameraUpdate.newCameraPosition(
-        CameraPosition(
-          target: LatLng(location.latitude, location.longitude),
-          zoom: 14.5,
-        ),
+        CameraPosition(target: LatLng(lat, lng), zoom: zoom),
+      ),
+    );
+  }
+
+  Future<void> _syncRecommendationMarkers(ExploreState exploreState) async {
+    final controller = _mapController;
+    if (controller == null || !_styleLoaded) return;
+    try {
+      await controller.clearCircles();
+      for (final item in exploreState.visibleItems) {
+        final isSelected = exploreState.selectedPlaceId == item.place.placeId;
+        await controller.addCircle(
+          CircleOptions(
+            geometry: LatLng(item.place.latitude, item.place.longitude),
+            circleRadius: isSelected ? 10.0 : 7.5,
+            circleColor: isSelected ? '#D97706' : '#0F766E',
+            circleStrokeWidth: 2.0,
+            circleStrokeColor: '#FFFFFF',
+          ),
+        );
+      }
+    } catch (_) {
+      // Map controller may be disposing during screen transitions.
+    }
+  }
+
+  void _openPlaceDetails(RecommendationItem item) {
+    final exploreNotifier = ref.read(exploreProvider.notifier);
+    final isSaved = ref
+        .read(exploreProvider)
+        .savedPlaceIds
+        .contains(item.place.placeId);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => PlaceDetailsSheet(
+        item: item,
+        isSaved: isSaved,
+        onSave: (collection) =>
+            exploreNotifier.savePlace(item.place, collection: collection),
+        onDismiss: () => exploreNotifier.dismissPlace(item.place),
       ),
     );
   }
@@ -71,14 +117,34 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     final mapNotifier = ref.read(mapFoundationProvider.notifier);
     final locState = ref.watch(locationProvider);
     final locNotifier = ref.read(locationProvider.notifier);
+    final exploreState = ref.watch(exploreProvider);
+    final exploreNotifier = ref.read(exploreProvider.notifier);
 
+    // Proactive Explore trigger: discover automatically once a usable location exists.
     ref.listen<LocationState>(locationProvider, (previous, next) {
       final loc = next.location;
-      if (next.status == LocationStatus.ready &&
-          loc != null &&
-          !_hasCenteredOnUser) {
-        _hasCenteredOnUser = true;
-        _centerOnLocation(loc);
+      if (next.status == LocationStatus.ready && loc != null) {
+        if (!_hasCenteredOnUser) {
+          _hasCenteredOnUser = true;
+          _centerOnLatLng(loc.latitude, loc.longitude);
+        }
+        final prefs = ref.read(preferencesProvider).preferences;
+        exploreNotifier.onLocationUpdate(loc, prefs);
+      }
+    });
+
+    // Re-rank Explore feed whenever user preferences change (AC-21).
+    ref.listen<PreferencesState>(preferencesProvider, (previous, next) {
+      if (previous?.preferences != next.preferences) {
+        exploreNotifier.onPreferencesChanged(next.preferences);
+      }
+    });
+
+    // Keep MapLibre recommendation markers synced with visible feed.
+    ref.listen<ExploreState>(exploreProvider, (previous, next) {
+      if (previous?.visibleItems != next.visibleItems ||
+          previous?.selectedPlaceId != next.selectedPlaceId) {
+        _syncRecommendationMarkers(next);
       }
     });
 
@@ -102,12 +168,14 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
               _mapController = controller;
             },
             onStyleLoadedCallback: () {
+              _styleLoaded = true;
               mapNotifier.onMapStyleLoaded();
               final loc = ref.read(locationProvider).location;
               if (loc != null && !_hasCenteredOnUser) {
                 _hasCenteredOnUser = true;
-                _centerOnLocation(loc);
+                _centerOnLatLng(loc.latitude, loc.longitude);
               }
+              _syncRecommendationMarkers(ref.read(exploreProvider));
             },
           );
 
@@ -165,36 +233,74 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           ),
           SafeArea(
             child: Align(
-              alignment: Alignment.bottomRight,
+              alignment: Alignment.bottomCenter,
               child: Padding(
-                padding: const EdgeInsets.only(right: 12, bottom: 52),
-                child: FloatingActionButton.small(
-                  key: const Key('recenter_location_fab'),
-                  heroTag: 'recenter_location',
-                  tooltip: 'Center on my location',
-                  onPressed: () {
-                    final loc = locState.location;
-                    if (loc != null) {
-                      _centerOnLocation(loc);
-                    } else {
-                      locNotifier.requestPermissionAndFetch();
-                    }
-                  },
-                  child: Icon(
-                    locState.status == LocationStatus.ready
-                        ? Icons.my_location
-                        : Icons.location_searching,
-                  ),
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: FloatingActionButton.small(
+                          key: const Key('recenter_location_fab'),
+                          heroTag: 'recenter_location',
+                          tooltip: 'Center on my location',
+                          onPressed: () {
+                            final loc = locState.location;
+                            if (loc != null) {
+                              _centerOnLatLng(loc.latitude, loc.longitude);
+                            } else {
+                              locNotifier.requestPermissionAndFetch();
+                            }
+                          },
+                          child: Icon(
+                            locState.status == LocationStatus.ready
+                                ? Icons.my_location
+                                : Icons.location_searching,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (locState.status == LocationStatus.ready) ...[
+                      ExploreBottomPanel(
+                        exploreState: exploreState,
+                        onRefresh: exploreNotifier.refreshManual,
+                        onSelectPlace: (item) {
+                          exploreNotifier.selectPlace(item.place.placeId);
+                          _centerOnLatLng(
+                            item.place.latitude,
+                            item.place.longitude,
+                            zoom: 15.5,
+                          );
+                        },
+                        onOpenDetails: _openPlaceDetails,
+                        onSave: (place) => exploreNotifier.savePlace(place),
+                        onDismiss: (place) =>
+                            exploreNotifier.dismissPlace(place),
+                        onLoadMore: exploreNotifier.loadMore,
+                        onFocusCategory: exploreNotifier.applyFocusCategory,
+                        onTripPurpose: exploreNotifier.applyTripPurpose,
+                        onClearFocus: exploreNotifier.clearFocus,
+                        onOpenDebugPanel: kDebugMode
+                            ? () {
+                                showModalBottomSheet<void>(
+                                  context: context,
+                                  builder: (_) => const DebugPanelSheet(),
+                                );
+                              }
+                            : null,
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: AttributionBadge(),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-          ),
-          const SafeArea(
-            child: Align(
-              alignment: Alignment.bottomLeft,
-              child: Padding(
-                padding: EdgeInsets.all(12),
-                child: AttributionBadge(),
               ),
             ),
           ),

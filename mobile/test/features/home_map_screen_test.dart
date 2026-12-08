@@ -10,8 +10,11 @@ import 'package:routewise/core/errors/app_exception.dart';
 import 'package:routewise/core/location/location_models.dart';
 import 'package:routewise/core/location/location_service.dart';
 import 'package:routewise/data/models/health_status.dart';
+import 'package:routewise/data/models/recommendation.dart';
 import 'package:routewise/data/repositories/health_repository.dart';
+import 'package:routewise/data/repositories/recommendation_repository.dart';
 
+import 'explore_provider_test.dart';
 import 'location_provider_test.dart';
 
 class _FakeHealthRepository extends HealthRepository {
@@ -61,6 +64,24 @@ void main() {
           overrides: [
             healthRepositoryProvider.overrideWithValue(fakeRepo),
             locationServiceProvider.overrideWithValue(fakeLocation),
+            recommendationRepositoryProvider.overrideWithValue(
+              FakeRecommendationRepository(
+                ({
+                  required double latitude,
+                  required double longitude,
+                  String? focusCategory,
+                  String? tripPurpose,
+                  bool isMore = false,
+                }) async => RecommendationFeed(
+                  mode: 'explore',
+                  generatedAt: DateTime.now().toUtc(),
+                  recommendations: const [],
+                  limitedMode: false,
+                  providerUsed: 'local_fixture',
+                  attribution: 'Test',
+                ),
+              ),
+            ),
           ],
           child: RouteWiseApp(
             mapBuilder: (context, styleUrl, onStyleLoaded) {
@@ -133,6 +154,24 @@ void main() {
           overrides: [
             healthRepositoryProvider.overrideWithValue(fakeRepo),
             locationServiceProvider.overrideWithValue(fakeLocation),
+            recommendationRepositoryProvider.overrideWithValue(
+              FakeRecommendationRepository(
+                ({
+                  required double latitude,
+                  required double longitude,
+                  String? focusCategory,
+                  String? tripPurpose,
+                  bool isMore = false,
+                }) async => RecommendationFeed(
+                  mode: 'explore',
+                  generatedAt: DateTime.now().toUtc(),
+                  recommendations: const [],
+                  limitedMode: false,
+                  providerUsed: 'local_fixture',
+                  attribution: 'Test',
+                ),
+              ),
+            ),
           ],
           child: RouteWiseApp(
             mapBuilder: (context, styleUrl, onStyleLoaded) {

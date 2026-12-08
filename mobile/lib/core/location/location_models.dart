@@ -37,4 +37,3 @@ class UserLocation {
     return now.difference(timestamp) > threshold;
   }
 }
-

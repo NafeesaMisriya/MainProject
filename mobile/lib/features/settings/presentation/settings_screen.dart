@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:routewise/core/config/app_config.dart';
 import 'package:routewise/data/models/user_preferences.dart';
+import 'package:routewise/features/explore/providers/explore_provider.dart';
 import 'package:routewise/features/location/providers/location_provider.dart';
 import 'package:routewise/features/preferences/providers/preferences_provider.dart';
 
@@ -267,6 +268,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Wrap(
             spacing: 8,
             children: [
+              OutlinedButton(
+                onPressed: () async {
+                  await ref.read(exploreProvider.notifier).clearDismissed();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Dismissed places cleared.')),
+                  );
+                },
+                child: const Text('Clear Dismissed'),
+              ),
               OutlinedButton(
                 onPressed: () async {
                   await ref
