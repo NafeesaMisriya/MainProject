@@ -23,6 +23,7 @@ class VoiceState {
     this.lastMentionedAt,
     this.pendingAction,
     this.errorMessage,
+    this.micPermanentlyDenied = false,
   });
 
   final bool isListening;
@@ -33,6 +34,7 @@ class VoiceState {
   final DateTime? lastMentionedAt;
   final PendingClarificationAction? pendingAction;
   final String? errorMessage;
+  final bool micPermanentlyDenied;
 
   VoiceState copyWith({
     bool? isListening,
@@ -46,6 +48,7 @@ class VoiceState {
     bool clearPendingAction = false,
     String? errorMessage,
     bool clearError = false,
+    bool? micPermanentlyDenied,
   }) {
     return VoiceState(
       isListening: isListening ?? this.isListening,
@@ -62,6 +65,7 @@ class VoiceState {
           ? null
           : (pendingAction ?? this.pendingAction),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      micPermanentlyDenied: micPermanentlyDenied ?? this.micPermanentlyDenied,
     );
   }
 }
@@ -78,7 +82,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   }) : _clock = clock ?? DateTime.now,
        super(const VoiceState()) {
     _engine.setCallbacks(
-      onSttResult: (transcript, isFinal) {
+      onSttResult: (transcript, isFinal, {confidence}) {
         if (!mounted) return;
         state = state.copyWith(
           liveTranscript: transcript,
@@ -86,12 +90,16 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
           clearError: true,
         );
         if (isFinal && transcript.trim().isNotEmpty) {
-          submitUtterance(transcript);
+          submitUtterance(transcript, confidence: confidence);
         }
       },
       onSttError: (message) {
         if (!mounted) return;
         state = state.copyWith(isListening: false, errorMessage: message);
+      },
+      onSttStopped: () {
+        if (!mounted) return;
+        state = state.copyWith(isListening: false);
       },
       onTtsStateChanged: (speaking) {
         if (!mounted) return;
@@ -116,6 +124,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     state = state.copyWith(
       isListening: true,
       liveTranscript: '',
+      micPermanentlyDenied: false,
       clearError: true,
     );
     final res = await _engine.startListening();
@@ -123,9 +132,14 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     if (!res.started) {
       state = state.copyWith(
         isListening: false,
+        micPermanentlyDenied: res.permanentlyDenied,
         errorMessage: res.error ?? 'Microphone unavailable.',
       );
     }
+  }
+
+  Future<bool> openAppSettings() async {
+    return _engine.openAppSettings();
   }
 
   Future<void> stopSpeaking() async {

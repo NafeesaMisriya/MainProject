@@ -125,6 +125,18 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
                     color: theme.colorScheme.error,
                   ),
                 ),
+                if (voiceState.micPermanentlyDenied) ...[
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      key: const Key('voice_open_settings_button'),
+                      onPressed: voiceNotifier.openAppSettings,
+                      icon: const Icon(Icons.settings_outlined, size: 16),
+                      label: const Text('Open App Settings'),
+                    ),
+                  ),
+                ],
               ],
               const SizedBox(height: 12),
               Row(

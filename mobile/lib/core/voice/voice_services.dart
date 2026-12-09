@@ -1,22 +1,43 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-typedef SttResultCallback = void Function(String transcript, bool isFinal);
+typedef SttResultCallback = void Function(
+  String transcript,
+  bool isFinal, {
+  double? confidence,
+});
 typedef SttErrorCallback = void Function(String message);
+typedef SttStoppedCallback = void Function();
 typedef TtsStateCallback = void Function(bool speaking);
+
+typedef StartListeningResult = ({
+  bool started,
+  String? error,
+  bool permanentlyDenied,
+});
+
+/// Parses a native STT confidence value safely, returning null when missing or out of [0, 1].
+double? parseValidConfidence(Object? raw) {
+  if (raw is! num) return null;
+  final value = raw.toDouble();
+  if (!value.isFinite || value < 0.0 || value > 1.0) return null;
+  return value;
+}
 
 /// Provider-agnostic speech-to-text & text-to-speech interface (Rule 4).
 abstract class VoiceEngineService {
   void setCallbacks({
     SttResultCallback? onSttResult,
     SttErrorCallback? onSttError,
+    SttStoppedCallback? onSttStopped,
     TtsStateCallback? onTtsStateChanged,
   });
 
-  Future<({bool started, String? error})> startListening();
+  Future<StartListeningResult> startListening();
   Future<void> stopListening();
   Future<bool> speak(String text);
   Future<void> stopSpeaking();
+  Future<bool> openAppSettings();
 }
 
 /// Zero-cost native Android SpeechRecognizer + TextToSpeech bridge over MethodChannel.
@@ -29,16 +50,19 @@ class AndroidVoiceEngineService implements VoiceEngineService {
 
   SttResultCallback? _onSttResult;
   SttErrorCallback? _onSttError;
+  SttStoppedCallback? _onSttStopped;
   TtsStateCallback? _onTtsStateChanged;
 
   @override
   void setCallbacks({
     SttResultCallback? onSttResult,
     SttErrorCallback? onSttError,
+    SttStoppedCallback? onSttStopped,
     TtsStateCallback? onTtsStateChanged,
   }) {
     _onSttResult = onSttResult;
     _onSttError = onSttError;
+    _onSttStopped = onSttStopped;
     _onTtsStateChanged = onTtsStateChanged;
   }
 
@@ -48,12 +72,15 @@ class AndroidVoiceEngineService implements VoiceEngineService {
         final args = call.arguments as Map<dynamic, dynamic>? ?? const {};
         final transcript = (args['transcript'] as String?) ?? '';
         final isFinal = (args['isFinal'] as bool?) ?? true;
-        _onSttResult?.call(transcript, isFinal);
+        final confidence = parseValidConfidence(args['confidence']);
+        _onSttResult?.call(transcript, isFinal, confidence: confidence);
       case 'onSttError':
         final args = call.arguments as Map<dynamic, dynamic>? ?? const {};
         final msg =
             (args['message'] as String?) ?? 'Speech recognition failed.';
         _onSttError?.call(msg);
+      case 'onSttStopped':
+        _onSttStopped?.call();
       case 'onTtsStarted':
         _onTtsStateChanged?.call(true);
       case 'onTtsCompleted':
@@ -62,20 +89,30 @@ class AndroidVoiceEngineService implements VoiceEngineService {
   }
 
   @override
-  Future<({bool started, String? error})> startListening() async {
+  Future<StartListeningResult> startListening() async {
     try {
       final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
         'startListening',
       );
       final started = (res?['started'] as bool?) ?? false;
       final err = res?['error'] as String?;
-      return (started: started, error: err);
+      final permanentlyDenied = (res?['permanentlyDenied'] as bool?) ?? false;
+      return (
+        started: started,
+        error: err,
+        permanentlyDenied: permanentlyDenied,
+      );
     } on PlatformException catch (e) {
-      return (started: false, error: e.message ?? 'Voice input unavailable.');
+      return (
+        started: false,
+        error: e.message ?? 'Voice input unavailable.',
+        permanentlyDenied: false,
+      );
     } on MissingPluginException {
       return (
         started: false,
         error: 'Voice recognition is only available on Android devices.',
+        permanentlyDenied: false,
       );
     }
   }
@@ -105,6 +142,16 @@ class AndroidVoiceEngineService implements VoiceEngineService {
       await _channel.invokeMethod<void>('stopSpeaking');
     } catch (_) {
       // Ignore stop errors when channel unavailable.
+    }
+  }
+
+  @override
+  Future<bool> openAppSettings() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openAppSettings');
+      return ok ?? false;
+    } catch (_) {
+      return false;
     }
   }
 }

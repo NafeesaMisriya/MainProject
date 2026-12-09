@@ -134,6 +134,22 @@ void main() {
       await tester.tap(find.byKey(const Key('sheet_stop_speaking_button')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('sheet_stop_speaking_button')), findsNothing);
+
+      // Permanently denied mic permission shows Open App Settings recovery button
+      fakeEngine.nextStartResult = (
+        started: false,
+        error: 'Microphone permission is permanently denied.',
+        permanentlyDenied: true,
+      );
+      await tester.tap(find.byKey(const Key('voice_ptt_button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('voice_open_settings_button')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('voice_open_settings_button')));
+      await tester.pumpAndSettle();
+      expect(fakeEngine.openAppSettingsCalls, 1);
     },
   );
 }
