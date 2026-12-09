@@ -1,0 +1,89 @@
+# Render Blueprint for RouteWise FastAPI Backend (Free Plan + External Neon PostgreSQL)
+# Do NOT add a Render PostgreSQL `databases:` block; Neon Free PostgreSQL is configured via DATABASE_URL.
+# All secrets use `sync: false` and must be entered in the Render Dashboard.
+
+services:
+  - type: web
+    name: routewise-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=*
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.2"
+      - key: APP_NAME
+        value: RouteWise
+      - key: APP_VERSION
+        value: "0.1.0"
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+
+      # External Neon Free PostgreSQL (set in Render Dashboard; never commit secrets)
+      - key: DATABASE_URL
+        sync: false
+
+      # Free-tier open providers (real providers only in production)
+      - key: PLACES_PROVIDER
+        value: geoapify
+      - key: ROUTING_PROVIDER
+        value: ors
+      - key: GEOCODING_PROVIDER
+        value: geoapify
+      - key: GEOAPIFY_API_KEY
+        sync: false
+      - key: ORS_API_KEY
+        sync: false
+
+      # Production safety gates (must stay false in production)
+      - key: ENABLE_OVERPASS_DEV_FALLBACK
+        value: "false"
+      - key: ENABLE_GOOGLE_ADAPTER
+        value: "false"
+      - key: ALLOW_DEBUG_QUOTA_OVERRIDE
+        value: "false"
+
+      # Provider daily/minute caps
+      - key: GEOAPIFY_DAILY_LIMIT
+        value: "2400"
+      - key: ORS_DAILY_LIMIT
+        value: "1600"
+      - key: ORS_PER_MINUTE_LIMIT
+        value: "30"
+
+      # Per-user daily quotas (signed-in users get higher limits than guests)
+      - key: GUEST_DAILY_EXPLORE_LIMIT
+        value: "10"
+      - key: GUEST_DAILY_ROUTE_LIMIT
+        value: "4"
+      - key: GUEST_DAILY_SEARCH_LIMIT
+        value: "8"
+      - key: USER_DAILY_EXPLORE_LIMIT
+        value: "30"
+      - key: USER_DAILY_ROUTE_LIMIT
+        value: "12"
+      - key: USER_DAILY_SEARCH_LIMIT
+        value: "25"
+
+      # Cache & CORS
+      - key: CACHE_TTL_SECONDS
+        value: "1800"
+      - key: CACHE_MAX_ENTRIES
+        value: "1000"
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+
+      # Firebase Spark Authentication (Google Sign-In only; no phone OTP)
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: REQUIRE_AUTH_FOR_COSTLY_ENDPOINTS
+        value: "false"
+      - key: PRIVACY_POLICY_VERSION
+        value: "2026-01"

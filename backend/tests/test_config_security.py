@@ -1,8 +1,12 @@
 """Security, secret masking, log redaction, and dev-only flag tests."""
 
+from pathlib import Path
+
 from app.core.config import Settings
 from app.core.logging import redact_sensitive_text
 from pydantic import SecretStr
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_secret_str_not_exposed_in_repr() -> None:
@@ -46,4 +50,21 @@ def test_log_redaction_strips_tokens_and_precise_coordinates() -> None:
     assert "76.26731" not in cleaned
     assert "[REDACTED_SECRET]" in cleaned
     assert "[REDACTED_COORD]" in cleaned
+
+
+def test_render_blueprint_and_prod_configs_never_use_local_fixtures_or_render_db() -> None:
+    render_yaml = (REPO_ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert "rootDir: backend" in render_yaml
+    assert "plan: free" in render_yaml
+    assert "healthCheckPath: /api/v1/health" in render_yaml
+    assert "uvicorn app.main:app --host 0.0.0.0 --port $PORT" in render_yaml
+    assert "\ndatabases:" not in render_yaml
+    assert "local_fixture" not in render_yaml.lower()
+    for secret_key in ("DATABASE_URL", "GEOAPIFY_API_KEY", "ORS_API_KEY", "FIREBASE_PROJECT_ID"):
+        assert f"key: {secret_key}" in render_yaml
+
+    oracle_env = (REPO_ROOT / "deploy" / "oracle-vm" / ".env.production.example").read_text(
+        encoding="utf-8"
+    )
+    assert "local_fixture" not in oracle_env.lower()
 
