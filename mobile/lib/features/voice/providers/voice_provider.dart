@@ -212,7 +212,8 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   }
 
   /// Processes a spoken or typed utterance through the single shared service layer.
-  Future<void> submitUtterance(String transcript) async {
+  /// AC-18: Low-confidence transcripts (< 0.5) execute NO action and ask to repeat.
+  Future<void> submitUtterance(String transcript, {double? confidence}) async {
     final cleaned = transcript.trim();
     if (cleaned.isEmpty) return;
 
@@ -221,6 +222,13 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       isListening: false,
       clearError: true,
     );
+
+    if (confidence != null && confidence < 0.5) {
+      await _reply(
+        'I was not confident about what I heard. Could you please repeat that?',
+      );
+      return;
+    }
 
     final parsed = parser.parse(cleaned);
     final destState = _ref.read(destinationProvider);

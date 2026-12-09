@@ -1,75 +1,78 @@
-# RouteWise Demo Scripts (Zero-Cost Edition)
+# RouteWise Demonstration Scripts (Kerala — Zero-Cost Edition)
 
-> **Rule:** Never hard-code place coordinates in scripts, code, or configuration. Always resolve demo locations dynamically at runtime through the configured `GeocodingProvider` (Geoapify by default), and keep all API keys exclusively in `backend/.env` (never printed or committed).
+> **Zero-Fabrication Rule:** Do **not** hard-code coordinates from memory in scripts or code. Geocode all locations at runtime through `GET /api/v1/geocoding/search` (Geoapify free tier or `local_fixture` in zero-key mode).
+>
+> **Open-Data Honesty:** In Kothamangalam and along NH 85 toward Munnar, OpenStreetMap data frequently has sparse opening hours and no star ratings. RouteWise displays `"Rating unavailable"` and `"Hours unavailable"` honestly and scores missing fields neutrally (`0.5`).
+
+---
 
 ## Prerequisites
 
-1. Obtain free, card-free API keys:
-   - **Geoapify** (Places + Geocoding): sign up at `https://www.geoapify.com/` (3,000 credits/day, no card required).
-   - **OpenRouteService** (Routing + steps): sign up at `https://openrouteservice.org/` (~2,000 directions/day, no card required).
-2. Put both keys into `backend/.env` (copied from `backend/.env.example`).
-3. Start the backend with one command:
+1. Start the FastAPI backend (one command from `backend/`):
    ```powershell
-   cd backend
    .\run_local.ps1
    ```
-4. Verify `/api/v1/health` returns `"status": "ok"` and `"api_key_configured": true` for Geoapify and ORS.
-5. For physical Android device testing over USB:
+   - With free-tier `GEOAPIFY_API_KEY` and `ORS_API_KEY` in `backend/.env`, real OSM/Geoapify/OpenRouteService data is used.
+   - Without keys, start with `PLACES_PROVIDER=local_fixture`, `ROUTING_PROVIDER=local_fixture`, `GEOCODING_PROVIDER=local_fixture` for offline/zero-key walkthroughs.
+2. Verify `GET http://127.0.0.1:8000/api/v1/health` returns `status: "ok"`.
+3. Geocode the demo starting point at runtime (do not hard-code coordinates):
    ```powershell
-   adb reverse tcp:8000 tcp:8000
+   Invoke-RestMethod "http://127.0.0.1:8000/api/v1/geocoding/search?q=Kothamangalam%2C%20Ernakulam%2C%20Kerala"
    ```
-6. Note for debug testing: debug builds may send the `X-RouteWise-Debug-Quota-Override: true` header (only honored when `APP_ENV=development` and `ALLOW_DEBUG_QUOTA_OVERRIDE=true`) to exceed per-user daily quotas during repeated demo runs.
+   Feed the returned `(longitude, latitude)` into the emulator via `adb emu geo fix <lng> <lat>`.
+   *(Secondary richer-data area: geocode `"Central Kochi, Kerala, India"` in the same way.)*
 
 ---
 
-## Demo A — Explore Mode (No Destination)
+## Demo A — Proactive Explore Mode (No Destination)
 
-**Primary demo area:** `Kothamangalam, Ernakulam, Kerala, India`  
-**Secondary test area (richer POI density):** `Central Kochi, Kerala, India`
+**Area:** Kothamangalam, Ernakulam, Kerala (and optionally Central Kochi for denser POIs).
 
-### What to Expect with Open Data (AC-Z2)
-- In smaller towns like **Kothamangalam**, OpenStreetMap / Geoapify POI records frequently lack `opening_hours`, `website`, `phone`, and always lack Google-style star ratings and photos.
-- RouteWise must display missing fields honestly as `"Unavailable"` (never inventing ratings or hours) and score missing attributes **neutrally** (`0.5`), leaning on preference category match, distance, time context, and user feedback.
-- Switching the test/simulated location to **Central Kochi** demonstrates higher POI density under the exact same engine.
-
-### Script Steps
-1. **Launch & Onboarding:** Open RouteWise on Android, accept location explanation, grant foreground location permission, select default or custom categories (e.g., `cafe`, `restaurant`, `fuel`, `pharmacy`, `tourist_attraction`), and continue.
-2. **Dynamic Location Resolution (for Mock-Location / Emulator Demo):**
-   - Resolve `"Kothamangalam, Ernakulam, Kerala, India"` via `GeocodingProvider` (never hard-code coordinates) and feed the resulting coordinates into the Android mock-location provider or dev debug panel.
-3. **Proactive Feed (Zero User Input):**
-   - Verify no destination is entered.
-   - Confirm map markers and recommendation cards appear automatically around Kothamangalam, with visible OpenFreeMap / OpenMapTiles / OpenStreetMap attribution in the map corner (`AC-Z4`).
-4. **Honest Open-Data Display (`AC-Z2`):**
-   - Open a card whose OSM record has no rating or opening hours; confirm `"Unavailable"` is shown and `"Why this?"` chips reflect only real inputs (e.g., category match + straight-line distance).
-5. **Movement Refresh:**
-   - Move mock location by >= 250 m (after cooldown) or simulate moving into **Central Kochi, Kerala, India** (geocoded dynamically); verify cards refresh smoothly without flicker.
-6. **Direct Navigation:**
-   - Select a recommendation and start direct navigation (Explore -> DirectNav); verify advisory guidance banner appears and stops cleanly on arrival/end.
+1. **Launch & Onboarding:** Open RouteWise on Android. Complete onboarding with default or custom categories (e.g., Cafes, Restaurants, Fuel, Attractions).
+2. **Proactive Discovery (AC-01, AC-02, AC-24):** Do **not** enter a destination or type a search. Once the foreground location fix arrives, verify:
+   - MapLibre + OpenFreeMap tiles center on the current location with visible attribution (`© OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors`).
+   - Recommendation markers and `"Explore nearby"` cards appear automatically.
+   - Missing ratings/hours show `"Rating unavailable"` / `"Hours unavailable"` (AC-Z2).
+3. **Movement Refresh (AC-05):** Move the simulated location by > 250 m (after cooldown) and verify the feed refreshes without flickering or clearing existing cards during loading.
+4. **Focused Refinement & Return (AC-07, AC-09, AC-10):**
+   - Tap `Cafes` chip → feed refines to cafes.
+   - Tap `Show more` → additional non-duplicate places load.
+   - Tap `All nearby` → general proactive feed is restored.
+5. **Direct Navigation:** Tap `Details` on a place → inspect `"Why this place?"` and score breakdown → tap `Navigate there` → advisory guidance starts for that place.
 
 ---
 
-## Demo B — Destination Mode & Intermediate Stop
+## Demo B — Destination Mode & Intermediate Stop (Rule 5 Invariant)
 
-**Demo Route 1 (Urban / Peri-urban Corridor):**  
-- Origin: Geocode `"Kothamangalam, Ernakulam, Kerala, India"`  
-- Destination: Geocode `"Kochi, Kerala, India"`
+**Routes:**
+- Route B1: `Kothamangalam` → `Kochi`
+- Route B2: `Kothamangalam` → `Munnar` (along NH 85)
 
-**Demo Route 2 (Scenic Highway Corridor along NH 85):**  
-- Origin: Geocode `"Kothamangalam, Ernakulam, Kerala, India"`  
-- Destination: Geocode `"Munnar, Idukki, Kerala, India"` (corridor follows NH 85; good for fuel, cafe, scenic/viewpoint, and rest-area recommendations)
+1. **Search & Select Destination (AC-03):** Tap `"Where to? (Optional — Explore active)"` and type `"Munnar"` (or `"Kochi"`). Wait for debounced autocomplete results from `/api/v1/geocoding/search` and select the result.
+2. **Route & Corridor Recommendations:** Verify:
+   - Teal route polyline and red final-destination marker render on MapLibre.
+   - Top `JourneyGuidanceBanner` shows `"To: Munnar"`, `"Advisory"` badge, and route distance/duration.
+   - Bottom panel switches to `"Along your route"` and displays detour previews (`+X min · +Y km detour`).
+3. **Add Intermediate Stop (AC-11, Rule 5):**
+   - Tap `Details` on a corridor recommendation along NH 85 → tap `"Add as stop"`.
+   - Verify the banner updates to `"Next stop: <Place>"` AND explicitly preserves `"Final destination: Munnar"`.
+   - Verify a purple intermediate-stop pin appears and the polyline routes through the stop to Munnar.
+4. **Complete Stop & Continue (AC-12):**
+   - Tap the checkmark (`Done`) on the intermediate stop chip.
+   - Verify the active leg returns to `"To: Munnar"` and the original destination was never lost.
+5. **Optional Google Maps Hand-off (Rule 11):**
+   - Tap `"Open leg in Google Maps"` → launches the Android navigation intent for ONLY the active leg while RouteWise keeps the trip state.
+6. **Clear Destination Confirmation (AC-13, Rule 5):**
+   - Tap `×` → `"Clear destination?"` dialog appears.
+   - Tap `"Keep destination"` → route stays active.
+   - Tap `×` again → tap `"Clear destination"` → returns cleanly to `"Explore nearby"`.
 
-### Script Steps
-1. **Enter Destination:** Type `"Munnar"` (or `"Kochi"`) in the destination search box (debounced >= 500 ms, >= 3 chars). Select the geocoded candidate returned by `GeocodingProvider`.
-2. **Route & Corridor Recommendations:**
-   - Verify RouteWise computes the route via `RoutingProvider` (OpenRouteService), renders the polyline, displays route attribution (`© openrouteservice by HeiGIT | Data © OpenStreetMap contributors`), and automatically fetches corridor recommendations along the route.
-   - Inspect a recommendation's detour preview (`+X min, +Y km`).
-3. **Add Intermediate Stop (Destination Invariant — Rule 5):**
-   - Select a recommended stop (e.g., a cafe or fuel station along NH 85) and choose **Add as stop**.
-   - Verify `original_destination` remains **Munnar** (never overwritten), `active_target` becomes the intermediate stop, and the route updates to `current_location -> stop -> Munnar`.
-4. **Reroute Failure Resilience:**
-   - Simulate a routing provider failure/offline state while attempting a route update; verify the last valid route remains intact (`AC-15`).
-5. **Complete Stop & Continue:**
-   - Simulate arrival (distance + dwell) at the intermediate stop, mark it completed, and verify RouteWise transitions `active_target` back to **Munnar** and continues the journey.
-6. **Explicit Clear:**
-   - Explicitly clear the destination (with confirmation) and verify RouteWise returns cleanly to **Explore Mode** around the current location (`AC-13`).
+---
 
+## Demo C — Two-Way Voice & Ambiguity Handling
+
+1. **Push-to-Talk Activation (AC-06, AC-20):** Tap the Mic FAB (`voice_mic_fab`). Note that RouteWise never listens continuously in the background.
+2. **Voice Category Query:** Speak (or type in the sheet fallback) `"Find cafes"` → verify visible transcript, spoken TTS reply, and the recommendation panel refines via the exact same service as touch.
+3. **Explain & Repeat (AC-08):** Ask `"Tell me about the second one"` → assistant resolves index 1 and explains why it was recommended (honestly stating `"Rating unavailable"` if missing). Ask `"Repeat"` → repeats the last reply.
+4. **Ambiguous Reference Clarification (AC-17):** With multiple places shown and no active reference, say `"Add that one as a stop"` → assistant asks `"Which place would you like? First is ..., second is ..."` and executes **no** action. Reply `"the second one"` → adds the second place as an intermediate stop without changing the original destination.
+5. **Stop Speaking & Voice Off (AC-16, AC-19):** Tap `"Stop speaking"` while TTS is active → speech stops immediately. In Settings, toggle `Voice alerts` off → confirm no TTS speech is triggered on subsequent replies.

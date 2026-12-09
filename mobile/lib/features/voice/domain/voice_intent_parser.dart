@@ -183,10 +183,12 @@ class VoiceIntentParser {
       );
     }
 
-    // 6. "Why" explanation
+    // 6. "Why" / "Tell me about" explanation (AC-08)
     if (normalized == 'why' ||
         normalized.startsWith('why ') ||
         normalized.contains('why did you') ||
+        normalized.contains('tell me about') ||
+        normalized.contains('about the') ||
         normalized.contains('explain')) {
       return ParsedVoiceIntent(
         type: VoiceIntentType.whyPlace,
