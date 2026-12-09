@@ -28,6 +28,7 @@ class HealthResponse(BaseModel):
     version: str
     environment: str
     database: str
+    database_engine: str = "sqlite"
     providers: dict[str, ProviderHealthInfo]
     flags: dict[str, bool]
     cache_stats: dict[str, Any]

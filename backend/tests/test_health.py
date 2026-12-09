@@ -25,6 +25,7 @@ async def test_health_endpoint_ok_and_no_secret_leak(make_test_settings) -> None
             data = resp.json()
             assert data["status"] == "ok"
             assert data["database"] == "ok"
+            assert data["database_engine"] == "sqlite"
             assert data["app"] == "RouteWise"
             assert data["flags"]["google_adapter_enabled"] is False
             assert data["flags"]["overpass_dev_fallback_enabled"] is False

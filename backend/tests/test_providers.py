@@ -169,7 +169,11 @@ async def test_ors_routing_normalizes_steps_and_advisory_flag() -> None:
 
 
 async def test_overpass_blocked_in_production_and_when_disabled() -> None:
-    prod_settings = Settings(app_env="production", enable_overpass_dev_fallback=True)
+    prod_settings = Settings(
+        app_env="production",
+        database_url="postgresql://u:p@ep-test.neon.tech/neondb?sslmode=require",
+        enable_overpass_dev_fallback=True,
+    )
     prod_overpass = OverpassPlacesProvider(settings=prod_settings)
     with pytest.raises(ProviderDisabledError):
         await prod_overpass.search_nearby(

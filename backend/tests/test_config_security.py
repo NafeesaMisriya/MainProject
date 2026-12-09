@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
+import pytest
 from app.core.config import Settings
 from app.core.logging import redact_sensitive_text
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -22,12 +23,24 @@ def test_secret_str_not_exposed_in_repr() -> None:
 def test_overpass_and_debug_override_blocked_outside_development() -> None:
     prod = Settings(
         app_env="production",
+        database_url="postgresql://u:p@ep-test.neon.tech/neondb?sslmode=require",
         enable_overpass_dev_fallback=True,
         allow_debug_quota_override=True,
     )
     assert prod.is_dev is False
     assert prod.overpass_allowed is False
     assert prod.debug_quota_override_allowed is False
+
+
+def test_production_rejects_sqlite_or_invalid_database_url() -> None:
+    with pytest.raises(ValidationError, match="PostgreSQL DATABASE_URL"):
+        Settings(app_env="production")
+
+    with pytest.raises(ValidationError, match="PostgreSQL DATABASE_URL"):
+        Settings(
+            app_env="production",
+            database_url="sqlite+aiosqlite:///./routewise.db",
+        )
 
 
 def test_google_adapter_disabled_by_default() -> None:

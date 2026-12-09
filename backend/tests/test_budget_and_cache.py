@@ -57,6 +57,7 @@ def test_user_quota_and_dev_override_behavior() -> None:
     # Outside development, debug_override=True MUST be ignored
     prod_settings = Settings(
         app_env="production",
+        database_url="postgresql://u:p@ep-test.neon.tech/neondb?sslmode=require",
         guest_daily_explore_limit=1,
         allow_debug_quota_override=True,
     )
@@ -97,6 +98,11 @@ def test_resolve_debug_quota_override_strictly_gated_to_dev_and_debug() -> None:
     dev_no_debug = Settings(app_env="development", debug=False, allow_debug_quota_override=True)
     assert resolve_debug_quota_override("true", dev_no_debug) is False
 
-    prod_with_debug = Settings(app_env="production", debug=True, allow_debug_quota_override=True)
+    prod_with_debug = Settings(
+        app_env="production",
+        database_url="postgresql://u:p@ep-test.neon.tech/neondb?sslmode=require",
+        debug=True,
+        allow_debug_quota_override=True,
+    )
     assert resolve_debug_quota_override("true", prod_with_debug) is False
 

@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -63,6 +63,16 @@ class Settings(BaseSettings):
     @property
     def is_dev(self) -> bool:
         return self.app_env.strip().lower() == "development"
+
+    @model_validator(mode="after")
+    def _enforce_postgres_in_production(self) -> "Settings":
+        """Forbid silent SQLite fallback outside development (e.g. APP_ENV=production)."""
+        if not self.is_dev and not self.async_database_url.startswith("postgresql+"):
+            raise ValueError(
+                "Production (APP_ENV=production) requires a PostgreSQL DATABASE_URL; "
+                "SQLite fallback is not permitted."
+            )
+        return self
 
     @property
     def overpass_allowed(self) -> bool:

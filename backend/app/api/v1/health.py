@@ -58,6 +58,10 @@ async def health_check(request: Request) -> HealthResponse:
     }
 
     overall_status = "ok" if db_status == "ok" else "degraded"
+    db_engine_name = getattr(
+        getattr(request.app.state, "engine", None), "dialect", None
+    )
+    database_engine = getattr(db_engine_name, "name", "unknown")
 
     return HealthResponse(
         status=overall_status,
@@ -65,6 +69,7 @@ async def health_check(request: Request) -> HealthResponse:
         version=settings.app_version,
         environment=settings.app_env,
         database=db_status,
+        database_engine=database_engine,
         providers=providers_info,
         flags={
             "overpass_dev_fallback_enabled": settings.overpass_allowed,
