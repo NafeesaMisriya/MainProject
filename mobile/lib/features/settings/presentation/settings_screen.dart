@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:routewise/core/config/app_config.dart';
 import 'package:routewise/data/models/user_preferences.dart';
+import 'package:routewise/features/account/presentation/privacy_policy_screen.dart';
+import 'package:routewise/features/account/providers/account_provider.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
 import 'package:routewise/features/location/providers/location_provider.dart';
 import 'package:routewise/features/preferences/providers/preferences_provider.dart';
@@ -98,11 +100,64 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _exportMyData() async {
+    final jsonText = await ref.read(accountProvider.notifier).exportMyData();
+    if (!mounted || jsonText == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('data_export_dialog'),
+        title: const Text('Your RouteWise Data Export'),
+        content: SingleChildScrollView(child: SelectableText(jsonText)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteAccountAndData() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('delete_account_dialog'),
+        title: const Text('Delete my account and data?'),
+        content: const Text(
+          'This permanently deletes your account, preferences, saved places, consent records, and journeys from RouteWise and this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_delete_account_button'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete permanently'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      final ok = await ref
+          .read(accountProvider.notifier)
+          .deleteMyAccountAndData();
+      if (ok && mounted) {
+        Navigator.of(context).pop();
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final locState = ref.watch(locationProvider);
     final locNotifier = ref.read(locationProvider.notifier);
+    final accountState = ref.watch(accountProvider);
+    final accountNotifier = ref.read(accountProvider.notifier);
 
     return Scaffold(
       appBar: AppBar(
@@ -257,13 +312,96 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
           ),
           const Divider(height: 32),
-          Text('Privacy & Attribution', style: theme.textTheme.titleMedium),
+          Text('Account & Sync', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 6),
+          Text(
+            accountState.session.isAuthenticated
+                ? 'Signed in as ${accountState.session.displayName ?? 'User'} (account sync enabled)'
+                : 'Guest mode (local-only preferences, tighter daily quotas)',
+            key: const Key('settings_account_status_text'),
+          ),
+          if (accountState.errorMessage != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              accountState.errorMessage!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (accountState.session.isAuthenticated)
+                OutlinedButton.icon(
+                  key: const Key('settings_sign_out_button'),
+                  onPressed: accountState.isBusy
+                      ? null
+                      : accountNotifier.signOut,
+                  icon: const Icon(Icons.logout, size: 18),
+                  label: const Text('Sign out'),
+                )
+              else
+                FilledButton.tonalIcon(
+                  key: const Key('settings_google_signin_button'),
+                  onPressed: accountState.isBusy
+                      ? null
+                      : accountNotifier.signInWithGoogle,
+                  icon: const Icon(Icons.login, size: 18),
+                  label: const Text('Sign in with Google'),
+                ),
+            ],
+          ),
+          const Divider(height: 32),
+          Text('Privacy & Data Rights', style: theme.textTheme.titleMedium),
           const SizedBox(height: 6),
           const Text(
             'Foreground location is used only while RouteWise is open. No background location history is recorded. Do not use the screen while driving.',
           ),
           const SizedBox(height: 6),
           const Text(AppConfig.mapAttributionShort),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('settings_privacy_policy_button'),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PrivacyPolicyScreen(),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.privacy_tip_outlined, size: 18),
+                label: const Text('Privacy Policy & Consent'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('settings_export_data_button'),
+                onPressed: accountState.isBusy ? null : _exportMyData,
+                icon: const Icon(Icons.download_outlined, size: 18),
+                label: const Text('Export my data'),
+              ),
+              OutlinedButton.icon(
+                key: const Key('settings_delete_account_button'),
+                onPressed: accountState.isBusy
+                    ? null
+                    : _confirmDeleteAccountAndData,
+                icon: Icon(
+                  Icons.delete_forever_outlined,
+                  size: 18,
+                  color: theme.colorScheme.error,
+                ),
+                label: Text(
+                  'Delete my account and data',
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 16),
           Wrap(
             spacing: 8,

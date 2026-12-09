@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = "http://localhost,http://127.0.0.1"
     log_level: str = "INFO"
 
+    # Phase Z8: Firebase Spark Auth (Google Sign-In only; no phone OTP) & Privacy
+    firebase_project_id: str | None = None
+    require_auth_for_costly_endpoints: bool = False
+    privacy_policy_version: str = "2026-01"
+
     @property
     def is_dev(self) -> bool:
         return self.app_env.strip().lower() == "development"
