@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -134,7 +135,13 @@ class JourneyService:
         self._registry = registry
         self._budget = budget
 
-    async def _load_journey(self, session: AsyncSession, journey_id: str) -> Journey:
+    async def _load_journey(
+        self,
+        session: AsyncSession,
+        journey_id: str,
+        *,
+        owner_user_id: str | None,
+    ) -> Journey:
         stmt = (
             select(Journey)
             .where(Journey.id == journey_id)
@@ -142,7 +149,12 @@ class JourneyService:
         )
         result = await session.execute(stmt)
         journey = result.scalar_one_or_none()
-        if journey is None:
+        if (
+            journey is None
+            or owner_user_id is None
+            or journey.user_id is None
+            or journey.user_id != owner_user_id
+        ):
             raise LookupError("Journey not found.")
         return journey
 
@@ -152,6 +164,7 @@ class JourneyService:
         journey: Journey,
         origin: GeoPoint,
         user_id: str,
+        user_tier: Literal["guest", "user"] = "guest",
         debug_override: bool,
     ) -> tuple[RoutePlan | None, bool, str | None]:
         """Recompute multi-waypoint route; preserve last valid route on failure (Rule 5)."""
@@ -160,7 +173,7 @@ class JourneyService:
 
         user_decision = self._budget.check_and_consume_user_quota(
             user_key=user_id,
-            tier="guest",
+            tier=user_tier,
             endpoint_group="route",
             debug_override=debug_override,
         )
@@ -209,10 +222,13 @@ class JourneyService:
         *,
         session: AsyncSession,
         req: StartJourneyRequest,
+        owner_user_id: str,
         user_id: str,
+        user_tier: Literal["guest", "user"] = "guest",
         debug_override: bool = False,
     ) -> JourneyResponse:
         journey = Journey(
+            user_id=owner_user_id,
             mode=req.mode,
             original_destination_place_id=req.destination.place_id,
             original_destination_name=req.destination.name,
@@ -230,6 +246,7 @@ class JourneyService:
             journey=journey,
             origin=req.origin,
             user_id=user_id,
+            user_tier=user_tier,
             debug_override=debug_override,
         )
         await session.commit()
@@ -245,8 +262,11 @@ class JourneyService:
         *,
         session: AsyncSession,
         journey_id: str,
+        owner_user_id: str | None,
     ) -> JourneyResponse:
-        journey = await self._load_journey(session, journey_id)
+        journey = await self._load_journey(
+            session, journey_id, owner_user_id=owner_user_id
+        )
         return JourneyResponse(
             journey=_to_schema(journey),
             route=_deserialize_route(journey.route_polyline),
@@ -259,11 +279,15 @@ class JourneyService:
         session: AsyncSession,
         journey_id: str,
         req: AddStopRequest,
+        owner_user_id: str | None,
         user_id: str,
+        user_tier: Literal["guest", "user"] = "guest",
         debug_override: bool = False,
     ) -> JourneyResponse:
         """Add an intermediate stop WITHOUT modifying original_destination (Rule 5)."""
-        journey = await self._load_journey(session, journey_id)
+        journey = await self._load_journey(
+            session, journey_id, owner_user_id=owner_user_id
+        )
         if journey.status != "active":
             raise ValueError("Cannot add stops to an inactive journey.")
 
@@ -293,6 +317,7 @@ class JourneyService:
             journey=journey,
             origin=req.current_location,
             user_id=user_id,
+            user_tier=user_tier,
             debug_override=debug_override,
         )
         await session.commit()
@@ -311,10 +336,14 @@ class JourneyService:
         stop_id: str,
         new_status: str,
         current_location: GeoPoint,
+        owner_user_id: str | None,
         user_id: str,
+        user_tier: Literal["guest", "user"] = "guest",
         debug_override: bool = False,
     ) -> JourneyResponse:
-        journey = await self._load_journey(session, journey_id)
+        journey = await self._load_journey(
+            session, journey_id, owner_user_id=owner_user_id
+        )
         target_stop = next((s for s in journey.stops if s.id == stop_id), None)
         if target_stop is None:
             raise LookupError("Stop not found in journey.")
@@ -329,6 +358,7 @@ class JourneyService:
             journey=journey,
             origin=current_location,
             user_id=user_id,
+            user_tier=user_tier,
             debug_override=debug_override,
         )
         await session.commit()
@@ -346,10 +376,14 @@ class JourneyService:
         journey_id: str,
         stop_ids: list[str],
         current_location: GeoPoint,
+        owner_user_id: str | None,
         user_id: str,
+        user_tier: Literal["guest", "user"] = "guest",
         debug_override: bool = False,
     ) -> JourneyResponse:
-        journey = await self._load_journey(session, journey_id)
+        journey = await self._load_journey(
+            session, journey_id, owner_user_id=owner_user_id
+        )
         by_id = {s.id: s for s in journey.stops}
         for sid in stop_ids:
             if sid not in by_id:
@@ -373,6 +407,7 @@ class JourneyService:
             journey=journey,
             origin=current_location,
             user_id=user_id,
+            user_tier=user_tier,
             debug_override=debug_override,
         )
         await session.commit()
@@ -389,14 +424,19 @@ class JourneyService:
         session: AsyncSession,
         journey_id: str,
         current_location: GeoPoint,
+        owner_user_id: str | None,
         user_id: str,
+        user_tier: Literal["guest", "user"] = "guest",
         debug_override: bool = False,
     ) -> JourneyResponse:
-        journey = await self._load_journey(session, journey_id)
+        journey = await self._load_journey(
+            session, journey_id, owner_user_id=owner_user_id
+        )
         route, limited, reason = await self._compute_journey_route(
             journey=journey,
             origin=current_location,
             user_id=user_id,
+            user_tier=user_tier,
             debug_override=debug_override,
         )
         await session.commit()
@@ -413,15 +453,19 @@ class JourneyService:
         session: AsyncSession,
         journey_id: str,
         req: ReplaceDestinationRequest,
+        owner_user_id: str | None,
         user_id: str,
+        user_tier: Literal["guest", "user"] = "guest",
         debug_override: bool = False,
     ) -> JourneyResponse:
         """Explicitly replace original_destination only when confirmed=True (Rule 5)."""
+        journey = await self._load_journey(
+            session, journey_id, owner_user_id=owner_user_id
+        )
         if not req.confirmed:
             raise ValueError(
                 "Replacing the original destination requires explicit confirmation."
             )
-        journey = await self._load_journey(session, journey_id)
         journey.original_destination_place_id = req.new_destination.place_id
         journey.original_destination_name = req.new_destination.name
         journey.original_destination_lat = req.new_destination.location.latitude
@@ -433,6 +477,7 @@ class JourneyService:
             journey=journey,
             origin=req.current_location,
             user_id=user_id,
+            user_tier=user_tier,
             debug_override=debug_override,
         )
         await session.commit()
@@ -448,8 +493,11 @@ class JourneyService:
         *,
         session: AsyncSession,
         journey_id: str,
+        owner_user_id: str | None,
     ) -> JourneyResponse:
-        journey = await self._load_journey(session, journey_id)
+        journey = await self._load_journey(
+            session, journey_id, owner_user_id=owner_user_id
+        )
         journey.status = "cleared"
         await session.commit()
         return JourneyResponse(
