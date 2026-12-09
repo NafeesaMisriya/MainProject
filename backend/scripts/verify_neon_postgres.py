@@ -1,12 +1,13 @@
-"""Zero-secret Neon PostgreSQL initialization and smoke-test utility (Task 10).
+r"""Zero-secret Neon PostgreSQL inspection, initialization, and smoke-test utility (Task 10).
 
 Reads connection strings strictly from environment variables (never prints them):
-  - `NEON_DIRECT_URL` (preferred for inspection + `alembic upgrade head`)
-  - `NEON_POOLED_URL` (optional; tests pooled app engine if provided, else uses `NEON_DIRECT_URL`)
+  - `NEON_DIRECT_URL` (required for `--inspect-only` and for `alembic upgrade head`)
+  - `NEON_POOLED_URL` (optional for `--init-and-verify`; tests pooled app engine if set, else uses `NEON_DIRECT_URL`)
 
 Usage (from `backend/`):
   $env:NEON_DIRECT_URL = "postgresql://..."
   $env:NEON_POOLED_URL = "postgresql://...-pooler..."
+  .\.venv\Scripts\python.exe scripts\verify_neon_postgres.py --inspect-only
   .\.venv\Scripts\python.exe scripts\verify_neon_postgres.py --init-and-verify
 """
 
@@ -51,13 +52,65 @@ REQUIRED_TABLES = {
 }
 
 
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Safe, zero-secret Neon PostgreSQL inspection, migration, and CRUD verifier."
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--inspect-only",
+        action="store_true",
+        help=(
+            "Strictly read-only inspection using NEON_DIRECT_URL: lists existing tables, "
+            "Alembic revision, and row counts without modifying the database."
+        ),
+    )
+    mode.add_argument(
+        "--init-and-verify",
+        action="store_true",
+        help=(
+            "Inspect first (abort if unexpected tables or non-empty application rows exist), "
+            "run alembic upgrade head via NEON_DIRECT_URL, verify all 9 tables, and run an "
+            "ephemeral CRUD + cascade-cleanup smoke test."
+        ),
+    )
+    return parser
+
+
+def _validate_postgres_env(var_name: str, raw_value: str) -> Settings | None:
+    """Validate a PostgreSQL URL from env without ever printing its value."""
+    if not raw_value:
+        print(
+            f"ERROR: Environment variable {var_name} is not set. "
+            "Provide your Neon PostgreSQL connection string in the shell environment.",
+            file=sys.stderr,
+        )
+        return None
+    if "postgres" not in raw_value.lower():
+        print(
+            f"ERROR: Environment variable {var_name} must be a PostgreSQL connection URL.",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        return Settings(app_env="production", database_url=raw_value)
+    except Exception:
+        print(
+            f"ERROR: Environment variable {var_name} is not a valid PostgreSQL connection URL.",
+            file=sys.stderr,
+        )
+        return None
+
+
 def inspect_postgres(sync_url: str) -> dict[str, object]:
+    """Strictly read-only inspection of tables, row counts, and Alembic revisions."""
     engine = create_engine(sync_url, future=True)
     try:
         with engine.connect() as conn:
             ok = conn.execute(text("SELECT 1")).scalar_one() == 1
             insp = inspect(conn)
-            tables = sorted(insp.get_table_names(schema="public"))
+            schema = "public" if engine.dialect.name == "postgresql" else None
+            tables = sorted(insp.get_table_names(schema=schema))
             counts: dict[str, int] = {}
             for tbl in tables:
                 counts[tbl] = int(
@@ -150,38 +203,34 @@ async def run_ephemeral_crud_smoke_test(async_url: str) -> dict[str, object]:
         await engine.dispose()
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Safe, zero-secret Neon PostgreSQL inspection, migration, and CRUD verifier."
-    )
-    parser.add_argument(
-        "--init-and-verify",
-        action="store_true",
-        help="Run alembic upgrade head (only if empty or at valid RouteWise schema) and verify CRUD.",
-    )
-    args = parser.parse_args()
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
-    direct_raw = (
-        os.environ.get("NEON_DIRECT_URL") or os.environ.get("DATABASE_URL") or ""
-    ).strip()
-    pooled_raw = (os.environ.get("NEON_POOLED_URL") or direct_raw).strip()
-    if not direct_raw or "postgres" not in direct_raw.lower():
-        print(
-            "ERROR: Set NEON_DIRECT_URL (or DATABASE_URL) to your Neon PostgreSQL URL.",
-            file=sys.stderr,
-        )
+    direct_raw = os.environ.get("NEON_DIRECT_URL", "").strip()
+    direct_settings = _validate_postgres_env("NEON_DIRECT_URL", direct_raw)
+    if direct_settings is None:
         return 2
 
-    direct_settings = Settings(app_env="production", database_url=direct_raw)
-    pooled_settings = Settings(app_env="production", database_url=pooled_raw)
+    pooled_settings = direct_settings
+    if args.init_and_verify:
+        pooled_raw = os.environ.get("NEON_POOLED_URL", "").strip()
+        if pooled_raw:
+            validated_pooled = _validate_postgres_env("NEON_POOLED_URL", pooled_raw)
+            if validated_pooled is None:
+                return 2
+            pooled_settings = validated_pooled
 
     before = inspect_postgres(direct_settings.sync_database_url)
-    print("BEFORE:", json.dumps(before, indent=2))
+    print("INSPECTION:", json.dumps(before, indent=2))
 
     existing_tables = set(before["tables"])  # type: ignore[arg-type]
     unexpected = existing_tables - REQUIRED_TABLES - {"alembic_version"}
     if unexpected:
-        print(f"STOP: Unexpected tables found in Neon: {sorted(unexpected)}", file=sys.stderr)
+        print(
+            f"STOP: Unexpected tables found in Neon: {sorted(unexpected)}",
+            file=sys.stderr,
+        )
         return 1
 
     non_empty = {
@@ -191,12 +240,13 @@ def main() -> int:
     }
     if non_empty:
         print(
-            f"STOP: Existing application records found in Neon: {non_empty}. Aborting without modifying.",
+            f"STOP: Existing application records found in Neon: {non_empty}. "
+            "Aborting without modifying.",
             file=sys.stderr,
         )
         return 1
 
-    if not args.init_and_verify:
+    if args.inspect_only:
         return 0
 
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
@@ -208,7 +258,10 @@ def main() -> int:
     print("AFTER_MIGRATION:", json.dumps(after, indent=2))
     missing = REQUIRED_TABLES - set(after["tables"])  # type: ignore[arg-type]
     if missing:
-        print(f"ERROR: Missing required tables after migration: {sorted(missing)}", file=sys.stderr)
+        print(
+            f"ERROR: Missing required tables after migration: {sorted(missing)}",
+            file=sys.stderr,
+        )
         return 1
 
     crud_res = asyncio.run(
@@ -220,3 +273,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
