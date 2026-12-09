@@ -1,30 +1,31 @@
 """Preferences persistence endpoints (GET/PUT /api/v1/preferences)."""
 
 from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Header, Request
 from sqlalchemy import select
 
+from app.core.auth import AuthPrincipal, resolve_principal
 from app.models.user import User, UserPreference
 from app.schemas.preferences import DEFAULT_CATEGORIES, UserPreferencesSchema
 
 router = APIRouter(prefix="/preferences", tags=["preferences"])
 
-_DEFAULT_CLIENT_ID = "local-guest"
+AuthHeader = Annotated[str | None, Header()]
+ClientIdHeader = Annotated[str | None, Header()]
 
 
-def _normalize_client_id(client_id: str | None) -> str:
-    if not client_id:
-        return _DEFAULT_CLIENT_ID
-    cleaned = client_id.strip()[:120]
-    return cleaned or _DEFAULT_CLIENT_ID
-
-
-async def _get_or_create_user(session, client_key: str) -> User:
-    stmt = select(User).where(User.firebase_uid == client_key)
+async def _get_or_create_user(session, principal: AuthPrincipal) -> User:
+    key = principal.db_identity_key
+    stmt = select(User).where(User.firebase_uid == key)
     user = (await session.execute(stmt)).scalar_one_or_none()
     if user is None:
-        user = User(firebase_uid=client_key, tier="guest")
+        user = User(
+            firebase_uid=key,
+            display_name=principal.display_name,
+            tier=principal.tier,
+        )
         session.add(user)
         await session.flush()
     return user
@@ -48,14 +49,19 @@ def _to_schema(pref: UserPreference | None) -> UserPreferencesSchema:
 @router.get("", response_model=UserPreferencesSchema)
 async def get_preferences(
     request: Request,
-    x_routewise_client_id: str | None = Header(default=None),
+    authorization: AuthHeader = None,
+    x_routewise_client_id: ClientIdHeader = None,
 ) -> UserPreferencesSchema:
     """Return saved user preferences, or sensible defaults if none exist."""
-    client_key = _normalize_client_id(x_routewise_client_id)
+    principal = await resolve_principal(
+        request, authorization=authorization, client_id=x_routewise_client_id
+    )
     session_factory = request.app.state.session_factory
     async with session_factory() as session:
         user = (
-            await session.execute(select(User).where(User.firebase_uid == client_key))
+            await session.execute(
+                select(User).where(User.firebase_uid == principal.db_identity_key)
+            )
         ).scalar_one_or_none()
         if user is None:
             return UserPreferencesSchema()
@@ -71,15 +77,18 @@ async def get_preferences(
 async def put_preferences(
     payload: UserPreferencesSchema,
     request: Request,
-    x_routewise_client_id: str | None = Header(default=None),
+    authorization: AuthHeader = None,
+    x_routewise_client_id: ClientIdHeader = None,
 ) -> UserPreferencesSchema:
-    """Upsert user preferences for the active client/user."""
-    client_key = _normalize_client_id(x_routewise_client_id)
+    """Upsert user preferences for the verified user or guest."""
+    principal = await resolve_principal(
+        request, authorization=authorization, client_id=x_routewise_client_id
+    )
     categories = payload.categories if payload.categories else list(DEFAULT_CATEGORIES)
     session_factory = request.app.state.session_factory
 
     async with session_factory() as session:
-        user = await _get_or_create_user(session, client_key)
+        user = await _get_or_create_user(session, principal)
         pref = (
             await session.execute(
                 select(UserPreference).where(UserPreference.user_id == user.id)

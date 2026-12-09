@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:routewise/core/auth/auth_service.dart';
 import 'package:routewise/core/errors/app_exception.dart';
+import 'package:routewise/core/network/api_client.dart';
 import 'package:routewise/data/repositories/account_repository.dart';
 import 'package:routewise/features/destination/providers/destination_provider.dart';
 import 'package:routewise/features/journey/providers/journey_provider.dart';
@@ -60,10 +61,24 @@ class AccountNotifier extends StateNotifier<AccountState> {
     final res = await _authService.signInWithGoogle();
     if (!mounted) return;
     if (res.session != null) {
+      final session = res.session!;
+      _ref.read(authTokenProvider.notifier).state = session.idToken;
+      // Migrate any guest preferences/saved places into the signed-in account (idempotent).
+      try {
+        final localPrefs = _ref.read(preferencesProvider).preferences;
+        await _repository.migrateGuestToAccount(
+          guestClientId: 'local-guest',
+          localPreferences: localPrefs,
+          idToken: session.idToken,
+        );
+      } catch (_) {
+        // Best-effort offline tolerance: local prefs remain safe on device.
+      }
+      if (!mounted) return;
       state = state.copyWith(
-        session: res.session,
+        session: session,
         isBusy: false,
-        statusMessage: 'Signed in as ${res.session!.displayName ?? 'User'}.',
+        statusMessage: 'Signed in as ${session.displayName ?? 'User'}.',
       );
     } else {
       state = state.copyWith(
@@ -76,9 +91,11 @@ class AccountNotifier extends StateNotifier<AccountState> {
   Future<void> signOut() async {
     state = state.copyWith(isBusy: true, clearError: true, clearStatus: true);
     await _authService.signOut();
+    _ref.read(authTokenProvider.notifier).state = null;
     if (!mounted) return;
     state = state.copyWith(
       session: const AuthSession.guest(),
+      consentAccepted: false,
       isBusy: false,
       statusMessage: 'Signed out. Using Guest mode.',
     );
@@ -125,11 +142,18 @@ class AccountNotifier extends StateNotifier<AccountState> {
     state = state.copyWith(isBusy: true, clearError: true, clearStatus: true);
     try {
       await _repository.deleteAccountAndData(idToken: state.session.idToken);
-      await _authService.deleteAuthAccount();
+      final authDel = await _authService.deleteAuthAccount();
+      _ref.read(authTokenProvider.notifier).state = null;
       _ref.read(destinationProvider.notifier).clearDestination();
       await _ref.read(journeyProvider.notifier).clearJourney();
       await _ref.read(preferencesProvider.notifier).clearLocalData();
       if (!mounted) return true;
+      if (!authDel.deleted && authDel.requiresRecentLogin) {
+        state = const AccountState(
+          errorMessage: 'Server and local data deleted. Please re-sign in once to delete your Firebase Auth identity.',
+        );
+        return false;
+      }
       state = const AccountState(
         statusMessage: 'Your account and data have been permanently deleted.',
       );
@@ -151,4 +175,3 @@ final accountProvider = StateNotifierProvider<AccountNotifier, AccountState>((
     ref.watch(accountRepositoryProvider),
   );
 });
-

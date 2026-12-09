@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:routewise/core/auth/auth_service.dart';
+import 'package:routewise/core/network/api_client.dart';
+import 'package:routewise/data/models/user_preferences.dart';
 import 'package:routewise/data/repositories/account_repository.dart';
 import 'package:routewise/features/settings/presentation/settings_screen.dart';
 
@@ -32,9 +34,10 @@ class _FakeAuthService implements AuthService {
   }
 
   @override
-  Future<void> deleteAuthAccount() async {
+  Future<DeleteAuthResult> deleteAuthAccount() async {
     deleteCalls += 1;
     _session = const AuthSession.guest();
+    return (deleted: true, requiresRecentLogin: false, error: null);
   }
 }
 
@@ -44,6 +47,17 @@ class _FakeAccountRepository extends AccountRepository {
   int consentCalls = 0;
   int exportCalls = 0;
   int deleteCalls = 0;
+  int migrateCalls = 0;
+
+  @override
+  Future<bool> migrateGuestToAccount({
+    required String guestClientId,
+    UserPreferences? localPreferences,
+    String? idToken,
+  }) async {
+    migrateCalls += 1;
+    return true;
+  }
 
   @override
   Future<bool> recordConsent({
@@ -94,10 +108,15 @@ void main() {
       await tester.scrollUntilVisible(signInBtn, 250);
       expect(find.textContaining('Guest mode'), findsOneWidget);
 
-      // Sign in with Google
+      // Sign in with Google -> triggers idempotent guest migration & sets Bearer token
       await tester.tap(signInBtn);
       await tester.pumpAndSettle();
       expect(find.textContaining('Signed in as Ananya'), findsOneWidget);
+      expect(fakeRepo.migrateCalls, 1);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SettingsScreen)),
+      );
+      expect(container.read(authTokenProvider), 'fake-id-token');
 
       // Open Privacy Policy & accept consent
       final policyBtn = find.byKey(const Key('settings_privacy_policy_button'));
@@ -137,7 +156,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(fakeRepo.deleteCalls, 1);
       expect(fakeAuth.deleteCalls, 1);
+      expect(container.read(authTokenProvider), isNull);
     },
   );
 }
-

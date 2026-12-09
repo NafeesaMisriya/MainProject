@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_router
-from app.core.auth import DefaultFirebaseTokenVerifier
+from app.core.auth import FirebaseRs256TokenVerifier
 from app.core.budget import RequestBudgetGuard
 from app.core.cache import TTLCache
 from app.core.config import Settings, get_settings
@@ -53,7 +53,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     application.state.cache = cache
     application.state.budget = budget
     application.state.providers = providers
-    application.state.token_verifier = DefaultFirebaseTokenVerifier(
+    application.state.token_verifier = FirebaseRs256TokenVerifier(
         project_id=settings.firebase_project_id
     )
 

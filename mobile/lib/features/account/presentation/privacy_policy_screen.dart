@@ -69,4 +69,3 @@ class PrivacyPolicyScreen extends ConsumerWidget {
     );
   }
 }
-

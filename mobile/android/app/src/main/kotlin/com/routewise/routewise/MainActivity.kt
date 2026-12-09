@@ -24,10 +24,12 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     companion object {
         private const val HANDOFF_CHANNEL = "routewise/navigation_handoff"
         private const val VOICE_CHANNEL = "routewise/voice"
+        private const val AUTH_CHANNEL = "routewise/auth"
         private const val REQ_RECORD_AUDIO = 4206
     }
 
     private var voiceChannel: MethodChannel? = null
+    private lateinit var authHelper: FirebaseAuthHelper
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListeningActive: Boolean = false
     private var tts: TextToSpeech? = null
@@ -41,6 +43,18 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         ttsInitializing = true
         ttsReady = false
         tts = TextToSpeech(this, this)
+        authHelper = FirebaseAuthHelper(this)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUTH_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "currentSession" -> authHelper.getCurrentSession(result)
+                    "signInWithGoogle" -> authHelper.signInWithGoogle(result)
+                    "signOut" -> authHelper.signOut(result)
+                    "deleteAuthAccount" -> authHelper.deleteAuthAccount(result)
+                    else -> result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, HANDOFF_CHANNEL)
             .setMethodCallHandler { call, result ->

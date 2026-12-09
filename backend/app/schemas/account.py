@@ -38,9 +38,9 @@ class ConsentResponse(BaseModel):
 
 class ExportedSavedPlace(BaseModel):
     place_id: str
-    name: str
-    category: str
+    provider: str
     collection: str
+    user_note: str | None = None
     created_at: datetime
 
 
@@ -69,4 +69,18 @@ class DeleteAccountRequest(BaseModel):
 class DeleteAccountResponse(BaseModel):
     deleted: bool
     user_key: str
+
+
+class MigrateGuestRequest(BaseModel):
+    guest_client_id: str = Field(min_length=1, max_length=120)
+    local_preferences: UserPreferencesSchema | None = None
+
+
+class MigrateGuestResponse(BaseModel):
+    migrated: bool
+    preferences_adopted: bool
+    saved_places_merged: int
+    feedback_merged: int
+    consents_merged: int
+    guest_removed: bool
 

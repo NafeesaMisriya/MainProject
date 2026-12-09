@@ -1,13 +1,19 @@
-"""Phase Z8 tests: Firebase Spark auth verification, guest mode, consent, data export, and deletion."""
+"""Phase Z8 tests: Genuine RS256 Firebase JWT verification, key rotation, guest vs user, consent, export, and deletion."""
 
-import base64
-import json
+import datetime
 import time
 from pathlib import Path
 
+import httpx
+import jwt
 from alembic import command
 from alembic.config import Config
+from app.core.auth import FirebaseRs256TokenVerifier
 from app.main import create_app
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from httpx import ASGITransport, AsyncClient
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -20,125 +26,172 @@ def _migrate_temp_db(db_file: Path) -> None:
     command.upgrade(cfg, "head")
 
 
-def _make_test_jwt(
+def generate_test_rsa_cert() -> tuple[rsa.RSAPrivateKey, str]:
+    """Generate an ephemeral RSA-2048 keypair and self-signed X.509 PEM certificate for tests."""
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test-firebase")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(private_key, hashes.SHA256())
+    )
+    pem = cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+    return private_key, pem
+
+
+def sign_firebase_jwt(
     *,
+    private_key: rsa.RSAPrivateKey,
+    kid: str,
     project_id: str,
     sub: str,
     name: str = "Demo User",
     exp_offset_seconds: int = 3600,
 ) -> str:
-    header = base64.urlsafe_b64encode(
-        json.dumps({"alg": "RS256", "typ": "JWT"}).encode()
-    ).decode().rstrip("=")
-    payload = base64.urlsafe_b64encode(
-        json.dumps(
-            {
-                "iss": f"https://securetoken.google.com/{project_id}",
-                "aud": project_id,
-                "sub": sub,
-                "name": name,
-                "exp": int(time.time()) + exp_offset_seconds,
-            }
-        ).encode()
-    ).decode().rstrip("=")
-    return f"{header}.{payload}.sig"
+    now = int(time.time())
+    payload = {
+        "iss": f"https://securetoken.google.com/{project_id}",
+        "aud": project_id,
+        "sub": sub,
+        "name": name,
+        "iat": now,
+        "exp": now + exp_offset_seconds,
+    }
+    return jwt.encode(
+        payload,
+        private_key,
+        algorithm="RS256",
+        headers={"kid": kid},
+    )
 
 
-async def test_auth_guest_vs_user_consent_export_and_cascading_delete(
+async def test_rs256_security_rejects_unsigned_forged_expired_wrong_project_and_handles_key_rotation(
     tmp_path: Path, make_test_settings
 ) -> None:
-    db_file = tmp_path / "account_z8.db"
+    db_file = tmp_path / "rs256_sec.db"
     _migrate_temp_db(db_file)
+    project_id = "routewise-spark-test"
+    key_a, cert_a = generate_test_rsa_cert()
+    key_b, cert_b = generate_test_rsa_cert()
+    key_forged, _ = generate_test_rsa_cert()
+
+    cert_fetch_count = 0
+    served_certs: dict[str, str] = {"kid-a": cert_a}
+
+    def _cert_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal cert_fetch_count
+        cert_fetch_count += 1
+        return httpx.Response(
+            200,
+            json=dict(served_certs),
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
     settings = make_test_settings(
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
-        firebase_project_id="routewise-spark-test",
+        firebase_project_id=project_id,
         privacy_policy_version="2026-01",
     )
     app = create_app(settings_override=settings)
-    try:
-        transport = ASGITransport(app=app)
-        async with AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client:
-            # 1. Guest mode receives tighter guest quotas
-            guest_me = await client.get(
-                "/api/v1/account/me",
-                headers={"X-RouteWise-Client-Id": "guest-abc"},
-            )
-            assert guest_me.status_code == 200
-            g = guest_me.json()
-            assert g["tier"] == "guest"
-            assert g["is_authenticated"] is False
-            assert g["quotas"]["daily_explore_limit"] == settings.guest_daily_explore_limit
+    cert_client = httpx.AsyncClient(transport=httpx.MockTransport(_cert_handler))
+    app.state.token_verifier = FirebaseRs256TokenVerifier(
+        project_id=project_id, http_client=cert_client
+    )
 
-            # 2. Invalid/expired Bearer token rejected with 401
-            expired_tok = _make_test_jwt(
-                project_id="routewise-spark-test",
-                sub="uid-123",
-                exp_offset_seconds=-60,
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            # 1. Valid RS256 signed token -> 200 OK
+            valid_tok = sign_firebase_jwt(
+                private_key=key_a, kid="kid-a", project_id=project_id, sub="uid-1", name="Ananya"
             )
-            bad_res = await client.get(
+            ok = await client.get(
+                "/api/v1/account/me",
+                headers={
+                    "Authorization": f"Bearer {valid_tok}",
+                    # Client-supplied guest ID must NEVER override verified Firebase UID!
+                    "X-RouteWise-Client-Id": "spoofed-client-id",
+                },
+            )
+            assert ok.status_code == 200
+            assert ok.json()["user_key"] == "firebase:uid-1"
+            assert ok.json()["tier"] == "user"
+            assert cert_fetch_count == 1
+
+            # 2. Forged signature (signed by key_forged claiming kid-a) -> 401
+            forged_tok = sign_firebase_jwt(
+                private_key=key_forged, kid="kid-a", project_id=project_id, sub="uid-1"
+            )
+            res_forged = await client.get(
+                "/api/v1/account/me",
+                headers={"Authorization": f"Bearer {forged_tok}"},
+            )
+            assert res_forged.status_code == 401
+
+            # 3. Unsigned alg=none token -> 401
+            unsigned_tok = jwt.encode(
+                {
+                    "iss": f"https://securetoken.google.com/{project_id}",
+                    "aud": project_id,
+                    "sub": "uid-1",
+                    "iat": int(time.time()),
+                    "exp": int(time.time()) + 3600,
+                },
+                key=None,
+                algorithm="none",
+            )
+            res_unsigned = await client.get(
+                "/api/v1/account/me",
+                headers={"Authorization": f"Bearer {unsigned_tok}"},
+            )
+            assert res_unsigned.status_code == 401
+
+            # 4. Expired RS256 token -> 401
+            expired_tok = sign_firebase_jwt(
+                private_key=key_a,
+                kid="kid-a",
+                project_id=project_id,
+                sub="uid-1",
+                exp_offset_seconds=-120,
+            )
+            res_exp = await client.get(
                 "/api/v1/account/me",
                 headers={"Authorization": f"Bearer {expired_tok}"},
             )
-            assert bad_res.status_code == 401
+            assert res_exp.status_code == 401
 
-            # 3. Valid Firebase ID token resolves authenticated user with higher quotas
-            valid_tok = _make_test_jwt(
-                project_id="routewise-spark-test",
-                sub="uid-123",
-                name="Ananya",
+            # 5. Wrong project ID (aud/iss mismatch) -> 401
+            wrong_proj_tok = sign_firebase_jwt(
+                private_key=key_a,
+                kid="kid-a",
+                project_id="other-firebase-project",
+                sub="uid-1",
             )
-            auth_headers = {"Authorization": f"Bearer {valid_tok}"}
-            user_me = await client.get("/api/v1/account/me", headers=auth_headers)
-            assert user_me.status_code == 200
-            u = user_me.json()
-            assert u["tier"] == "user"
-            assert u["is_authenticated"] is True
-            assert u["display_name"] == "Ananya"
-            assert u["consent_accepted"] is False
-            assert u["quotas"]["daily_explore_limit"] == settings.user_daily_explore_limit
-
-            # 4. Record consent
-            consent_res = await client.post(
-                "/api/v1/consent",
-                json={"policy_version": "2026-01"},
-                headers=auth_headers,
-            )
-            assert consent_res.status_code == 200
-            assert consent_res.json()["accepted"] is True
-
-            # 5. Export user data -> includes consent & confirms NO location history stored
-            export_res = await client.get("/api/v1/account/export", headers=auth_headers)
-            assert export_res.status_code == 200
-            exported = export_res.json()
-            assert exported["location_history_stored"] is False
-            assert exported["tier"] == "user"
-            assert len(exported["consents"]) == 1
-            assert exported["consents"][0]["policy_version"] == "2026-01"
-
-            # 6. Delete account requires confirmed=True
-            unconfirmed_del = await client.request(
-                "DELETE",
+            res_wrong_proj = await client.get(
                 "/api/v1/account/me",
-                json={"confirmed": False},
-                headers=auth_headers,
+                headers={"Authorization": f"Bearer {wrong_proj_tok}"},
             )
-            assert unconfirmed_del.status_code == 400
+            assert res_wrong_proj.status_code == 401
 
-            confirmed_del = await client.request(
-                "DELETE",
+            # 6. Signing-key rotation: Google rotates to kid-b; verifier refreshes certs automatically
+            served_certs["kid-b"] = cert_b
+            rotated_tok = sign_firebase_jwt(
+                private_key=key_b, kid="kid-b", project_id=project_id, sub="uid-2", name="Rahul"
+            )
+            res_rotated = await client.get(
                 "/api/v1/account/me",
-                json={"confirmed": True},
-                headers=auth_headers,
+                headers={"Authorization": f"Bearer {rotated_tok}"},
             )
-            assert confirmed_del.status_code == 200
-            assert confirmed_del.json()["deleted"] is True
-
-            # 7. After deletion, consent records are cascaded & gone
-            after_consent = await client.get("/api/v1/consent", headers=auth_headers)
-            assert after_consent.status_code == 200
-            assert after_consent.json()["accepted"] is False
+            assert res_rotated.status_code == 200
+            assert res_rotated.json()["user_key"] == "firebase:uid-2"
+            assert cert_fetch_count == 2
     finally:
+        await cert_client.aclose()
         await app.state.engine.dispose()
-

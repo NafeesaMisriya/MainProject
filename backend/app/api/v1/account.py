@@ -19,6 +19,8 @@ from app.schemas.account import (
     DeleteAccountResponse,
     ExportedConsent,
     ExportedSavedPlace,
+    MigrateGuestRequest,
+    MigrateGuestResponse,
     QuotaLimitsSchema,
 )
 from app.schemas.preferences import DEFAULT_CATEGORIES, UserPreferencesSchema
@@ -269,9 +271,9 @@ async def export_account_data(
             saved_places=[
                 ExportedSavedPlace(
                     place_id=p.place_id,
-                    name=p.name,
-                    category=p.category,
+                    provider=p.provider,
                     collection=p.collection,
+                    user_note=p.user_note,
                     created_at=p.created_at,
                 )
                 for p in saved_rows
@@ -304,3 +306,151 @@ async def delete_account_and_data(
             await session.delete(user)
             await session.commit()
     return DeleteAccountResponse(deleted=True, user_key=principal.user_key)
+
+
+@router.post("/account/migrate-guest", response_model=MigrateGuestResponse)
+async def migrate_guest_to_account(
+    payload: MigrateGuestRequest,
+    request: Request,
+    authorization: AuthHeader = None,
+) -> MigrateGuestResponse:
+    """Idempotently merge a guest's server/local data into the verified signed-in account.
+
+    - Requires a verified Firebase Bearer token (401 otherwise).
+    - Preserves existing account preferences on conflict (server-wins).
+    - Deduplicates saved places by `(user_id, place_id)`.
+    - Removes the migrated guest user row so no orphaned guest records remain.
+    """
+    principal = await resolve_principal(request, authorization=authorization)
+    if not principal.is_authenticated:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Verified sign-in is required to migrate guest data.",
+        )
+
+    guest_keys = {
+        payload.guest_client_id.strip(),
+        f"guest:{payload.guest_client_id.strip()}",
+    }
+    preferences_adopted = False
+    saved_merged = 0
+    feedback_merged = 0
+    consents_merged = 0
+    guest_removed = False
+
+    async with request.app.state.session_factory() as session:
+        target_user = await _get_or_create_user(session, principal)
+        target_pref = (
+            await session.execute(
+                select(UserPreference).where(UserPreference.user_id == target_user.id)
+            )
+        ).scalar_one_or_none()
+
+        guest_users = (
+            await session.execute(
+                select(User).where(
+                    User.firebase_uid.in_(guest_keys),
+                    User.id != target_user.id,
+                    User.tier == "guest",
+                )
+            )
+        ).scalars().all()
+
+        existing_saved_ids = set(
+            (
+                await session.execute(
+                    select(SavedPlace.place_id).where(
+                        SavedPlace.user_id == target_user.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        existing_consent_versions = set(
+            (
+                await session.execute(
+                    select(ConsentRecord.policy_version).where(
+                        ConsentRecord.user_id == target_user.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        for guest in guest_users:
+            guest_pref = (
+                await session.execute(
+                    select(UserPreference).where(UserPreference.user_id == guest.id)
+                )
+            ).scalar_one_or_none()
+            if target_pref is None and guest_pref is not None:
+                guest_pref.user_id = target_user.id
+                target_pref = guest_pref
+                preferences_adopted = True
+
+            guest_saved = (
+                await session.execute(
+                    select(SavedPlace).where(SavedPlace.user_id == guest.id)
+                )
+            ).scalars().all()
+            for sp in guest_saved:
+                if sp.place_id not in existing_saved_ids:
+                    sp.user_id = target_user.id
+                    existing_saved_ids.add(sp.place_id)
+                    saved_merged += 1
+
+            guest_fb = (
+                await session.execute(
+                    select(RecommendationFeedback).where(
+                        RecommendationFeedback.user_id == guest.id
+                    )
+                )
+            ).scalars().all()
+            for fb in guest_fb:
+                fb.user_id = target_user.id
+                feedback_merged += 1
+
+            guest_consents = (
+                await session.execute(
+                    select(ConsentRecord).where(ConsentRecord.user_id == guest.id)
+                )
+            ).scalars().all()
+            for c in guest_consents:
+                if c.policy_version not in existing_consent_versions:
+                    c.user_id = target_user.id
+                    existing_consent_versions.add(c.policy_version)
+                    consents_merged += 1
+
+            await session.flush()
+            await session.delete(guest)
+            guest_removed = True
+
+        # If target still has no server preferences and local preferences were supplied, adopt them.
+        if target_pref is None and payload.local_preferences is not None:
+            lp = payload.local_preferences
+            session.add(
+                UserPreference(
+                    user_id=target_user.id,
+                    categories=lp.categories or list(DEFAULT_CATEGORIES),
+                    preferred_radius_meters=lp.preferred_radius_meters,
+                    price_preference=lp.price_preference,
+                    dietary_preferences=list(lp.dietary_preferences),
+                    accessibility_needs=list(lp.accessibility_needs),
+                    voice_alerts_enabled=lp.voice_alerts_enabled,
+                    alert_frequency=lp.alert_frequency,
+                )
+            )
+            preferences_adopted = True
+
+        await session.commit()
+
+    return MigrateGuestResponse(
+        migrated=True,
+        preferences_adopted=preferences_adopted,
+        saved_places_merged=saved_merged,
+        feedback_merged=feedback_merged,
+        consents_merged=consents_merged,
+        guest_removed=guest_removed,
+    )

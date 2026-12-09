@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:routewise/core/errors/app_exception.dart';
 import 'package:routewise/core/network/api_client.dart';
+import 'package:routewise/data/models/user_preferences.dart';
 
 class AccountRepository {
   AccountRepository(this._dio);
@@ -67,6 +68,27 @@ class AccountRepository {
         options: _authOptions(idToken),
       );
       return (res.data?['deleted'] as bool?) ?? false;
+    } on DioException catch (e) {
+      throw mapDioException(e);
+    }
+  }
+
+  Future<bool> migrateGuestToAccount({
+    required String guestClientId,
+    UserPreferences? localPreferences,
+    String? idToken,
+  }) async {
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '/api/v1/account/migrate-guest',
+        data: <String, dynamic>{
+          'guest_client_id': guestClientId,
+          if (localPreferences != null)
+            'local_preferences': localPreferences.toJson(),
+        },
+        options: _authOptions(idToken),
+      );
+      return (res.data?['migrated'] as bool?) ?? false;
     } on DioException catch (e) {
       throw mapDioException(e);
     }

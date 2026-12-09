@@ -48,3 +48,17 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:33.10.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+}
+
+// Apply Google Services automatically once the developer places google-services.json
+// from their Firebase Spark project (excluded from Git; Guest Mode works without it).
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}

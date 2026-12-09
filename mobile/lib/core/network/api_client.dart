@@ -7,8 +7,11 @@ import 'package:routewise/core/logging/app_logger.dart';
 
 const String debugQuotaOverrideHeader = 'X-RouteWise-Debug-Quota-Override';
 
+/// Holds the active verified Firebase ID token (null in Guest Mode).
+final authTokenProvider = StateProvider<String?>((ref) => null);
+
 /// Builds a configured [Dio] instance targeting the RouteWise FastAPI backend.
-Dio createApiDio(AppConfig config) {
+Dio createApiDio(AppConfig config, {String? Function()? getAuthToken}) {
   final logger = const AppLogger('Http');
   final dio = Dio(
     BaseOptions(
@@ -27,6 +30,12 @@ Dio createApiDio(AppConfig config) {
   dio.interceptors.add(
     InterceptorsWrapper(
       onRequest: (options, handler) {
+        final token = getAuthToken?.call();
+        if (token != null &&
+            token.isNotEmpty &&
+            !options.headers.containsKey('Authorization')) {
+          options.headers['Authorization'] = 'Bearer $token';
+        }
         logger.info('${options.method} ${options.path}');
         handler.next(options);
       },
@@ -50,7 +59,10 @@ Dio createApiDio(AppConfig config) {
 
 final apiDioProvider = Provider<Dio>((ref) {
   final config = ref.watch(appConfigProvider);
-  final dio = createApiDio(config);
+  final dio = createApiDio(
+    config,
+    getAuthToken: () => ref.read(authTokenProvider),
+  );
   ref.onDispose(dio.close);
   return dio;
 });

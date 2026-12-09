@@ -1,10 +1,12 @@
 """Explore-mode and pagination recommendation endpoints."""
 
 from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Header, Request
 from sqlalchemy import select
 
+from app.core.auth import AuthPrincipal, resolve_principal
 from app.core.budget import (
     DEBUG_QUOTA_OVERRIDE_HEADER,
     resolve_debug_quota_override,
@@ -28,14 +30,8 @@ from app.services.route_service import RouteDiscoveryService
 
 router = APIRouter(prefix="/recommendations", tags=["recommendations"])
 
-_DEFAULT_CLIENT_ID = "local-guest"
-
-
-def _normalize_client_id(client_id: str | None) -> str:
-    if not client_id:
-        return _DEFAULT_CLIENT_ID
-    cleaned = client_id.strip()[:120]
-    return cleaned or _DEFAULT_CLIENT_ID
+AuthHeader = Annotated[str | None, Header()]
+ClientIdHeader = Annotated[str | None, Header()]
 
 
 async def _load_user_context(
@@ -96,7 +92,7 @@ async def _load_user_context(
 async def _run_explore_pipeline(
     payload: ExploreRequest,
     request: Request,
-    client_key: str,
+    principal: AuthPrincipal,
     debug_override_header: str | None,
 ) -> RecommendationFeedResponse:
     settings = request.app.state.settings
@@ -104,7 +100,7 @@ async def _run_explore_pipeline(
 
     prefs, dismissed_ids, category_affinity = await _load_user_context(
         request=request,
-        client_key=client_key,
+        client_key=principal.db_identity_key,
         override_prefs=payload.preferences,
     )
 
@@ -134,8 +130,8 @@ async def _run_explore_pipeline(
         center=payload.current_location,
         radius_meters=radius_meters,
         categories=search_categories,
-        user_key=client_key,
-        user_tier="guest",
+        user_key=principal.user_key,
+        user_tier=principal.tier,
         debug_override=debug_override,
         limit=max(payload.limit * 2, 20),
     )
@@ -176,16 +172,20 @@ async def _run_explore_pipeline(
 async def explore_recommendations(
     payload: ExploreRequest,
     request: Request,
-    x_routewise_client_id: str | None = Header(default=None),
+    authorization: AuthHeader = None,
+    x_routewise_client_id: ClientIdHeader = None,
     x_routewise_debug_quota_override: str | None = Header(
         default=None, alias=DEBUG_QUOTA_OVERRIDE_HEADER
     ),
 ) -> RecommendationFeedResponse:
     """Proactive or focused Explore-mode recommendations around current location."""
+    principal = await resolve_principal(
+        request, authorization=authorization, client_id=x_routewise_client_id
+    )
     return await _run_explore_pipeline(
         payload=payload,
         request=request,
-        client_key=_normalize_client_id(x_routewise_client_id),
+        principal=principal,
         debug_override_header=x_routewise_debug_quota_override,
     )
 
@@ -194,16 +194,20 @@ async def explore_recommendations(
 async def more_recommendations(
     payload: ExploreRequest,
     request: Request,
-    x_routewise_client_id: str | None = Header(default=None),
+    authorization: AuthHeader = None,
+    x_routewise_client_id: ClientIdHeader = None,
     x_routewise_debug_quota_override: str | None = Header(
         default=None, alias=DEBUG_QUOTA_OVERRIDE_HEADER
     ),
 ) -> RecommendationFeedResponse:
     """Return additional ranked options using the same engine with repetition control."""
+    principal = await resolve_principal(
+        request, authorization=authorization, client_id=x_routewise_client_id
+    )
     return await _run_explore_pipeline(
         payload=payload,
         request=request,
-        client_key=_normalize_client_id(x_routewise_client_id),
+        principal=principal,
         debug_override_header=x_routewise_debug_quota_override,
     )
 
@@ -212,21 +216,24 @@ async def more_recommendations(
 async def route_recommendations(
     payload: RouteRecommendationRequest,
     request: Request,
-    x_routewise_client_id: str | None = Header(default=None),
+    authorization: AuthHeader = None,
+    x_routewise_client_id: ClientIdHeader = None,
     x_routewise_debug_quota_override: str | None = Header(
         default=None, alias=DEBUG_QUOTA_OVERRIDE_HEADER
     ),
 ) -> RecommendationFeedResponse:
     """Destination-mode route computation + corridor POI discovery + detour-aware ranking."""
     settings = request.app.state.settings
-    client_key = _normalize_client_id(x_routewise_client_id)
+    principal = await resolve_principal(
+        request, authorization=authorization, client_id=x_routewise_client_id
+    )
     debug_override = resolve_debug_quota_override(
         x_routewise_debug_quota_override, settings
     )
 
     prefs, dismissed_ids, category_affinity = await _load_user_context(
         request=request,
-        client_key=client_key,
+        client_key=principal.db_identity_key,
         override_prefs=payload.preferences,
     )
 
@@ -248,8 +255,8 @@ async def route_recommendations(
         origin=payload.current_location,
         destination=payload.destination,
         categories=search_categories,
-        user_key=client_key,
-        user_tier="guest",
+        user_key=principal.user_key,
+        user_tier=principal.tier,
         debug_override=debug_override,
     )
 
