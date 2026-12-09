@@ -218,3 +218,119 @@ class RecommendationEngine:
 
         return scored
 
+    def score_route_candidates(
+        self,
+        candidates: list[CanonicalPlace],
+        preferences: UserPreferencesSchema,
+        max_detour_minutes: int,
+        detours: dict[str, tuple[float, float]] | None = None,
+        corridor_distances: dict[str, float] | None = None,
+        focus_category: str | None = None,
+        trip_purpose: str | None = None,
+        local_hour: int | None = None,
+        previously_shown_ids: set[str] | None = None,
+        category_affinity: dict[str, float] | None = None,
+    ) -> list[RecommendationItem]:
+        """Score route-corridor candidates using the same shared deterministic engine."""
+        pref_cats = {
+            c.strip().lower()
+            for c in (preferences.categories or DEFAULT_CATEGORIES)
+            if c.strip()
+        }
+        focus_cat = focus_category.strip().lower() if focus_category else None
+        purpose_cats = set(
+            TRIP_PURPOSE_CATEGORIES.get((trip_purpose or "").strip().lower(), [])
+        )
+        hour_cats = _time_context_categories(local_hour)
+        shown = previously_shown_ids or set()
+        affinity_map = category_affinity or {}
+        detour_map = detours or {}
+        corridor_map = corridor_distances or {}
+        w = self._weights
+        max_detour = max(1.0, float(max_detour_minutes))
+
+        scored: list[RecommendationItem] = []
+        for place in candidates:
+            cat = place.category.strip().lower()
+            reasons: list[str] = []
+
+            if focus_cat and cat == focus_cat:
+                pref_val = 1.0
+                reasons.append(f"Matches your {cat.replace('_', ' ')} request")
+            elif purpose_cats and cat in purpose_cats:
+                pref_val = 1.0
+                reasons.append("Fits your trip purpose along the route")
+            elif cat in pref_cats:
+                pref_val = 1.0
+                reasons.append(f"Matches your {cat.replace('_', ' ')} preference")
+            else:
+                pref_val = 0.45
+
+            detour_min: float | None = None
+            detour_m: float | None = None
+            if place.place_id in detour_map:
+                detour_min, detour_m = detour_map[place.place_id]
+                detour_val = max(0.0, min(1.0, 1.0 - (detour_min / max_detour)))
+                reasons.append(
+                    f"+{detour_min:.0f} min, +{detour_m / 1000.0:.1f} km detour"
+                )
+            elif place.place_id in corridor_map:
+                c_dist = corridor_map[place.place_id]
+                detour_val = max(0.0, min(1.0, 1.0 - (c_dist / 3000.0)))
+                reasons.append(f"~{int(round(c_dist))} m from your route")
+            else:
+                detour_val = 0.5
+
+            quality_val = bayesian_rating_score(place.rating, place.review_count)
+            if place.rating is not None and place.rating >= 4.2:
+                reasons.append(f"Rated {place.rating:.1f}/5")
+
+            if place.open_now is True:
+                opening_val = 1.0
+                reasons.append("Open now")
+            elif place.open_now is False:
+                opening_val = 0.1
+            else:
+                opening_val = 0.5
+
+            journey_val = 1.0 if (hour_cats and cat in hour_cats) else 0.55
+            novelty_val = 0.25 if place.place_id in shown else 1.0
+            raw_affinity = affinity_map.get(cat, 0.0)
+            affinity_val = max(0.0, min(1.0, 0.5 + raw_affinity))
+
+            total = (
+                w.preference * pref_val
+                + w.distance * detour_val
+                + w.quality * quality_val
+                + w.opening * opening_val
+                + w.time_context * journey_val
+                + w.novelty * novelty_val
+                + w.feedback_affinity * affinity_val
+            )
+            clamped_score = round(max(0.0, min(1.0, total)), 4)
+            if not reasons:
+                reasons.append("Along your active route")
+
+            breakdown = [
+                ScoreComponent(factor="preference", weight=w.preference, value=round(pref_val, 3)),
+                ScoreComponent(factor="detour", weight=w.distance, value=round(detour_val, 3)),
+                ScoreComponent(factor="quality", weight=w.quality, value=round(quality_val, 3)),
+                ScoreComponent(factor="opening", weight=w.opening, value=round(opening_val, 3)),
+                ScoreComponent(factor="journey_context", weight=w.time_context, value=round(journey_val, 3)),
+                ScoreComponent(factor="novelty", weight=w.novelty, value=round(novelty_val, 3)),
+                ScoreComponent(factor="feedback_affinity", weight=w.feedback_affinity, value=round(affinity_val, 3)),
+            ]
+
+            scored.append(
+                RecommendationItem(
+                    place=place,
+                    score=clamped_score,
+                    reasons=reasons[:3],
+                    score_breakdown=breakdown,
+                    detour_minutes=detour_min,
+                    detour_distance_meters=detour_m,
+                )
+            )
+
+        return scored
+

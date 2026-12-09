@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'package:routewise/data/models/route_models.dart';
+
 /// Provider-agnostic place model; unavailable open-data fields remain null.
 @immutable
 class CanonicalPlace {
@@ -140,6 +142,8 @@ class RecommendationItem {
     required this.score,
     required this.reasons,
     this.scoreBreakdown = const [],
+    this.detourMinutes,
+    this.detourDistanceMeters,
   });
 
   factory RecommendationItem.fromJson(Map<String, dynamic> json) {
@@ -162,6 +166,9 @@ class RecommendationItem {
       score: (json['score'] as num?)?.toDouble() ?? 0.0,
       reasons: reasons,
       scoreBreakdown: breakdown,
+      detourMinutes: (json['detour_minutes'] as num?)?.toDouble(),
+      detourDistanceMeters: (json['detour_distance_meters'] as num?)
+          ?.toDouble(),
     );
   }
 
@@ -169,12 +176,24 @@ class RecommendationItem {
   final double score;
   final List<String> reasons;
   final List<ScoreComponent> scoreBreakdown;
+  final double? detourMinutes;
+  final double? detourDistanceMeters;
+
+  String? get detourPreviewLabel {
+    final min = detourMinutes;
+    final meters = detourDistanceMeters;
+    if (min == null || meters == null) return null;
+    final km = (meters / 1000.0).toStringAsFixed(1);
+    return '+${min.round()} min · +$km km detour';
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'place': place.toJson(),
     'score': score,
     'reasons': reasons,
     'score_breakdown': scoreBreakdown.map((e) => e.toJson()).toList(),
+    'detour_minutes': detourMinutes,
+    'detour_distance_meters': detourDistanceMeters,
   };
 }
 
@@ -186,6 +205,7 @@ class RecommendationFeed {
     required this.recommendations,
     required this.limitedMode,
     this.limitedReason,
+    this.route,
     required this.providerUsed,
     required this.attribution,
   });
@@ -198,12 +218,16 @@ class RecommendationFeed {
               .map(RecommendationItem.fromJson)
               .toList()
         : <RecommendationItem>[];
+    final rawRoute = json['route'];
     return RecommendationFeed(
       mode: (json['mode'] as String?) ?? 'explore',
       generatedAt:
           DateTime.tryParse((json['generated_at'] as String?) ?? '') ??
           DateTime.now().toUtc(),
       recommendations: recs,
+      route: rawRoute is Map<String, dynamic>
+          ? RoutePlan.fromJson(rawRoute)
+          : null,
       limitedMode: (json['limited_mode'] as bool?) ?? false,
       limitedReason: json['limited_reason'] as String?,
       providerUsed: (json['provider_used'] as String?) ?? 'unknown',
@@ -214,6 +238,7 @@ class RecommendationFeed {
   final String mode;
   final DateTime generatedAt;
   final List<RecommendationItem> recommendations;
+  final RoutePlan? route;
   final bool limitedMode;
   final String? limitedReason;
   final String providerUsed;

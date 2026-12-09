@@ -378,4 +378,3 @@ final exploreProvider = StateNotifierProvider<ExploreNotifier, ExploreState>((
 ) {
   return ExploreNotifier(ref.watch(recommendationRepositoryProvider));
 });
-

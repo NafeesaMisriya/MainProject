@@ -1,0 +1,257 @@
+"""Destination-mode route computation, corridor point sampling, and top-K detour estimation."""
+
+import logging
+from dataclasses import dataclass
+
+from app.core.budget import RequestBudgetGuard
+from app.core.cache import TTLCache
+from app.schemas.common import GeoPoint
+from app.schemas.place import CanonicalPlace
+from app.schemas.route import RoutePlan
+from app.services.discovery_service import (
+    DiscoveryService,
+    deduplicate_places,
+    encode_geohash,
+)
+from app.services.providers.base import (
+    ProviderConfigError,
+    ProviderError,
+    ProviderQuotaExceededError,
+    haversine_meters,
+)
+from app.services.providers.registry import ProviderRegistry
+
+logger = logging.getLogger("routewise.route")
+
+
+def sample_corridor_points(
+    geometry_points: list[GeoPoint],
+    max_samples: int = 5,
+) -> list[GeoPoint]:
+    """Sample up to max_samples evenly spaced points along a route polyline."""
+    if not geometry_points:
+        return []
+    if len(geometry_points) <= max_samples:
+        return list(geometry_points)
+
+    # Compute cumulative arc-length distances along the polyline
+    cum_dist = [0.0]
+    for i in range(1, len(geometry_points)):
+        cum_dist.append(
+            cum_dist[-1] + haversine_meters(geometry_points[i - 1], geometry_points[i])
+        )
+    total = cum_dist[-1]
+    if total <= 0.0:
+        return [geometry_points[0]]
+
+    # Sample interior fractions (e.g. for 5 samples: 0.15, 0.325, 0.50, 0.675, 0.85)
+    samples: list[GeoPoint] = []
+    for idx in range(max_samples):
+        frac = (idx + 0.75) / (max_samples + 0.5)
+        target_d = total * frac
+        best_i = 0
+        for i, d in enumerate(cum_dist):
+            if d >= target_d:
+                best_i = i
+                break
+        samples.append(geometry_points[best_i])
+    return samples
+
+
+def min_distance_to_polyline_meters(
+    point: GeoPoint, polyline: list[GeoPoint]
+) -> float:
+    """Compute straight-line distance from point to nearest vertex on polyline."""
+    if not polyline:
+        return float("inf")
+    return min(haversine_meters(point, vertex) for vertex in polyline)
+
+
+@dataclass(frozen=True)
+class CorridorDiscoveryResult:
+    """Result of route calculation + corridor POI discovery + top-K detours."""
+
+    route: RoutePlan | None
+    places: list[CanonicalPlace]
+    detours: dict[str, tuple[float, float]]  # place_id -> (detour_min, detour_m)
+    corridor_distances: dict[str, float]  # place_id -> min straight-line m to route
+    provider_used: str
+    attribution: str
+    limited_mode: bool = False
+    limited_reason: str | None = None
+
+
+class RouteDiscoveryService:
+    """Computes routes, samples bounded corridor points, and calculates top-K detours."""
+
+    def __init__(
+        self,
+        registry: ProviderRegistry,
+        cache: TTLCache,
+        budget: RequestBudgetGuard,
+    ) -> None:
+        self._registry = registry
+        self._cache = cache
+        self._budget = budget
+        self._discovery = DiscoveryService(
+            registry=registry, cache=cache, budget=budget
+        )
+
+    async def compute_cached_route(
+        self,
+        origin: GeoPoint,
+        destination: GeoPoint,
+        intermediates: list[GeoPoint] | None = None,
+        user_key: str = "local-guest",
+        user_tier: str = "guest",
+        debug_override: bool = False,
+        consume_user_quota: bool = True,
+    ) -> tuple[RoutePlan | None, str | None]:
+        """Compute a route with TTL caching and budget guards. Returns (route, error_reason)."""
+        o_gh = encode_geohash(origin.latitude, origin.longitude, precision=6)
+        d_gh = encode_geohash(destination.latitude, destination.longitude, precision=6)
+        mid_gh = ",".join(
+            encode_geohash(p.latitude, p.longitude, precision=6)
+            for p in (intermediates or [])
+        )
+        cache_key = f"route:{o_gh}:{mid_gh}:{d_gh}"
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return cached, None
+
+        if consume_user_quota:
+            user_decision = self._budget.check_and_consume_user_quota(
+                user_key=user_key,
+                tier=user_tier,
+                endpoint_group="route",
+                debug_override=debug_override,
+            )
+            if not user_decision.allowed:
+                return None, user_decision.reason or "user_quota"
+
+        routing = self._registry.routing
+        prov_decision = self._budget.check_and_consume_provider_quota(routing.name)
+        if not prov_decision.allowed:
+            return None, prov_decision.reason or "provider_budget"
+
+        try:
+            plan = await routing.compute_route(
+                origin=origin,
+                destination=destination,
+                intermediates=intermediates,
+            )
+            self._cache.set(cache_key, plan)
+            return plan, None
+        except ProviderConfigError:
+            return None, "provider_not_configured"
+        except ProviderQuotaExceededError:
+            return None, "provider_quota"
+        except ProviderError as exc:
+            logger.warning("Routing provider error: %s", type(exc).__name__)
+            return None, "provider_unavailable"
+
+    async def discover_along_route(
+        self,
+        origin: GeoPoint,
+        destination: GeoPoint,
+        categories: list[str],
+        user_key: str,
+        user_tier: str = "guest",
+        debug_override: bool = False,
+        max_corridor_samples: int = 4,
+        corridor_radius_meters: int = 2000,
+        top_k_detours: int = 3,
+    ) -> CorridorDiscoveryResult:
+        """Compute route, sample bounded corridor points, dedupe POIs, and compute top-K detours."""
+        base_route, route_err = await self.compute_cached_route(
+            origin=origin,
+            destination=destination,
+            user_key=user_key,
+            user_tier=user_tier,
+            debug_override=debug_override,
+            consume_user_quota=True,
+        )
+        if base_route is None:
+            return CorridorDiscoveryResult(
+                route=None,
+                places=[],
+                detours={},
+                corridor_distances={},
+                provider_used=self._registry.routing.name,
+                attribution=self._registry.routing.attribution,
+                limited_mode=True,
+                limited_reason=route_err or "route_unavailable",
+            )
+
+        polyline = base_route.geometry_points or [origin, destination]
+        sample_points = sample_corridor_points(
+            polyline, max_samples=max_corridor_samples
+        )
+
+        all_places: list[CanonicalPlace] = []
+        places_provider_used = self._registry.places.name
+        places_attribution = self._registry.places.attribution
+        limited_mode = False
+        limited_reason: str | None = None
+
+        for idx, pt in enumerate(sample_points):
+            disc = await self._discovery.discover_nearby(
+                center=pt,
+                radius_meters=corridor_radius_meters,
+                categories=categories,
+                user_key=user_key,
+                user_tier=user_tier,
+                # Avoid charging multiple user explore slots for one route request
+                debug_override=debug_override or idx > 0,
+                limit=15,
+            )
+            places_provider_used = disc.provider_used
+            places_attribution = disc.attribution
+            if disc.places:
+                all_places.extend(disc.places)
+            if disc.limited_mode and not all_places:
+                limited_mode = True
+                limited_reason = disc.limited_reason
+
+        deduped = deduplicate_places(all_places)
+        corridor_distances: dict[str, float] = {}
+        filtered: list[CanonicalPlace] = []
+        max_corridor_m = float(corridor_radius_meters * 1.5)
+
+        for p in deduped:
+            dist_to_route = round(min_distance_to_polyline_meters(p.location, polyline), 1)
+            if dist_to_route <= max_corridor_m:
+                corridor_distances[p.place_id] = dist_to_route
+                dist_from_origin = round(haversine_meters(origin, p.location), 1)
+                filtered.append(p.model_copy(update={"distance_meters": dist_from_origin}))
+
+        # Pre-sort by closeness to corridor to compute true routing detour only for top K
+        filtered.sort(key=lambda p: corridor_distances.get(p.place_id, float("inf")))
+        detours: dict[str, tuple[float, float]] = {}
+
+        for candidate in filtered[:top_k_detours]:
+            via_route, _ = await self.compute_cached_route(
+                origin=origin,
+                destination=destination,
+                intermediates=[candidate.location],
+                user_key=user_key,
+                user_tier=user_tier,
+                debug_override=debug_override,
+                consume_user_quota=False,
+            )
+            if via_route is not None:
+                extra_sec = max(0.0, via_route.duration_seconds - base_route.duration_seconds)
+                extra_m = max(0.0, via_route.distance_meters - base_route.distance_meters)
+                detours[candidate.place_id] = (round(extra_sec / 60.0, 1), round(extra_m, 1))
+
+        combined_attribution = f"{base_route.attribution} · {places_attribution}"
+        return CorridorDiscoveryResult(
+            route=base_route,
+            places=filtered,
+            detours=detours,
+            corridor_distances=corridor_distances,
+            provider_used=f"{base_route.provider}+{places_provider_used}",
+            attribution=combined_attribution,
+            limited_mode=limited_mode,
+            limited_reason=limited_reason,
+        )

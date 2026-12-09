@@ -12,7 +12,11 @@ from app.core.budget import (
 from app.models.place import RecommendationFeedback
 from app.models.user import User, UserPreference
 from app.schemas.preferences import DEFAULT_CATEGORIES, UserPreferencesSchema
-from app.schemas.recommendation import ExploreRequest, RecommendationFeedResponse
+from app.schemas.recommendation import (
+    ExploreRequest,
+    RecommendationFeedResponse,
+    RouteRecommendationRequest,
+)
 from app.services.discovery_service import DiscoveryService
 from app.services.ranking_service import RankingService
 from app.services.recommendation_engine import (
@@ -20,6 +24,7 @@ from app.services.recommendation_engine import (
     TRIP_PURPOSE_CATEGORIES,
     RecommendationEngine,
 )
+from app.services.route_service import RouteDiscoveryService
 
 router = APIRouter(prefix="/recommendations", tags=["recommendations"])
 
@@ -200,5 +205,83 @@ async def more_recommendations(
         request=request,
         client_key=_normalize_client_id(x_routewise_client_id),
         debug_override_header=x_routewise_debug_quota_override,
+    )
+
+
+@router.post("/route", response_model=RecommendationFeedResponse)
+async def route_recommendations(
+    payload: RouteRecommendationRequest,
+    request: Request,
+    x_routewise_client_id: str | None = Header(default=None),
+    x_routewise_debug_quota_override: str | None = Header(
+        default=None, alias=DEBUG_QUOTA_OVERRIDE_HEADER
+    ),
+) -> RecommendationFeedResponse:
+    """Destination-mode route computation + corridor POI discovery + detour-aware ranking."""
+    settings = request.app.state.settings
+    client_key = _normalize_client_id(x_routewise_client_id)
+    debug_override = resolve_debug_quota_override(
+        x_routewise_debug_quota_override, settings
+    )
+
+    prefs, dismissed_ids, category_affinity = await _load_user_context(
+        request=request,
+        client_key=client_key,
+        override_prefs=payload.preferences,
+    )
+
+    if payload.focus_category:
+        search_categories = [payload.focus_category.strip().lower()]
+    elif payload.trip_purpose and payload.trip_purpose.lower() in TRIP_PURPOSE_CATEGORIES:
+        search_categories = list(TRIP_PURPOSE_CATEGORIES[payload.trip_purpose.lower()])
+    elif payload.categories:
+        search_categories = [c.strip().lower() for c in payload.categories if c.strip()]
+    else:
+        search_categories = list(prefs.categories or DEFAULT_CATEGORIES)
+
+    route_service = RouteDiscoveryService(
+        registry=request.app.state.providers,
+        cache=request.app.state.cache,
+        budget=request.app.state.budget,
+    )
+    corridor = await route_service.discover_along_route(
+        origin=payload.current_location,
+        destination=payload.destination,
+        categories=search_categories,
+        user_key=client_key,
+        user_tier="guest",
+        debug_override=debug_override,
+    )
+
+    engine = RecommendationEngine()
+    scored = engine.score_route_candidates(
+        candidates=corridor.places,
+        preferences=prefs,
+        max_detour_minutes=payload.max_detour_minutes,
+        detours=corridor.detours,
+        corridor_distances=corridor.corridor_distances,
+        focus_category=payload.focus_category,
+        trip_purpose=payload.trip_purpose,
+        local_hour=payload.local_hour,
+        previously_shown_ids=set(payload.previously_shown_place_ids),
+        category_affinity=category_affinity,
+    )
+
+    ranked = RankingService().rank(
+        items=scored,
+        dismissed_place_ids=dismissed_ids,
+        limit=payload.limit,
+        enforce_diversity=payload.focus_category is None,
+    )
+
+    return RecommendationFeedResponse(
+        mode="destination",
+        generated_at=datetime.now(UTC),
+        recommendations=ranked,
+        route=corridor.route,
+        limited_mode=corridor.limited_mode,
+        limited_reason=corridor.limited_reason,
+        provider_used=corridor.provider_used,
+        attribution=corridor.attribution,
     )
 

@@ -62,6 +62,14 @@ class AttributionBadge extends StatelessWidget {
                 'Map Data: © OpenStreetMap contributors, available under the Open Database License (ODbL).',
               ),
               SizedBox(height: 8),
+              Text(
+                'Places & Geocoding: Powered by Geoapify | Data © OpenStreetMap contributors.',
+              ),
+              SizedBox(height: 8),
+              Text(
+                'Routing (advisory): © openrouteservice by HeiGIT | Data © OpenStreetMap contributors (CC-BY-SA 4.0).',
+              ),
+              SizedBox(height: 8),
               SelectableText(AppConfig.osmCopyrightUrl),
             ],
           ),

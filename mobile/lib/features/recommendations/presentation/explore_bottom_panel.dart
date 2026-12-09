@@ -4,12 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:routewise/data/models/recommendation.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
 
-/// Compact, non-flickering Explore bottom panel with trip-purpose/category chips
-/// and horizontal recommendation cards.
+/// Compact, non-flickering recommendation bottom panel shared by Explore & Destination modes.
 class ExploreBottomPanel extends StatelessWidget {
   const ExploreBottomPanel({
     super.key,
     required this.exploreState,
+    this.isDestinationMode = false,
     required this.onRefresh,
     required this.onSelectPlace,
     required this.onOpenDetails,
@@ -23,6 +23,7 @@ class ExploreBottomPanel extends StatelessWidget {
   });
 
   final ExploreState exploreState;
+  final bool isDestinationMode;
   final VoidCallback onRefresh;
   final void Function(RecommendationItem item) onSelectPlace;
   final void Function(RecommendationItem item) onOpenDetails;
@@ -62,15 +63,19 @@ class ExploreBottomPanel extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  Icons.explore_outlined,
+                  isDestinationMode ? Icons.alt_route : Icons.explore_outlined,
                   size: 18,
                   color: theme.colorScheme.primary,
                 ),
                 const SizedBox(width: 6),
                 Text(
-                  exploreState.hasFocus
-                      ? 'Explore · Filtered'
-                      : 'Explore nearby',
+                  isDestinationMode
+                      ? (exploreState.hasFocus
+                            ? 'Along route · Filtered'
+                            : 'Along your route')
+                      : (exploreState.hasFocus
+                            ? 'Explore · Filtered'
+                            : 'Explore nearby'),
                   style: theme.textTheme.titleSmall,
                 ),
                 if (exploreState.isRefreshing) ...[
@@ -110,7 +115,9 @@ class ExploreBottomPanel extends StatelessWidget {
                       child: ActionChip(
                         key: const Key('clear_focus_chip'),
                         avatar: const Icon(Icons.close, size: 14),
-                        label: const Text('All nearby'),
+                        label: Text(
+                          isDestinationMode ? 'All along route' : 'All nearby',
+                        ),
                         visualDensity: VisualDensity.compact,
                         onPressed: onClearFocus,
                       ),
@@ -166,18 +173,22 @@ class ExploreBottomPanel extends StatelessWidget {
             ],
             const SizedBox(height: 8),
             if (exploreState.isLoading && visible.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    SizedBox(
+                    const SizedBox(
                       width: 18,
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
-                    SizedBox(width: 10),
-                    Text('Discovering nearby places...'),
+                    const SizedBox(width: 10),
+                    Text(
+                      isDestinationMode
+                          ? 'Finding places along your route...'
+                          : 'Discovering nearby places...',
+                    ),
                   ],
                 ),
               )
@@ -271,8 +282,16 @@ class ExploreBottomPanel extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 3),
                                 Text(
-                                  '${place.formattedDistance} · ${place.ratingLabel}',
-                                  style: theme.textTheme.labelSmall,
+                                  item.detourPreviewLabel ??
+                                      '${place.formattedDistance} · ${place.ratingLabel}',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: item.detourPreviewLabel != null
+                                        ? theme.colorScheme.secondary
+                                        : null,
+                                    fontWeight: item.detourPreviewLabel != null
+                                        ? FontWeight.w600
+                                        : null,
+                                  ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),

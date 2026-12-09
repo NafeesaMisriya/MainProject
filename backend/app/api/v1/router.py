@@ -2,7 +2,14 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import feedback, health, places, preferences, recommendations
+from app.api.v1 import (
+    feedback,
+    geocoding,
+    health,
+    places,
+    preferences,
+    recommendations,
+)
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
@@ -10,4 +17,5 @@ api_router.include_router(preferences.router)
 api_router.include_router(recommendations.router)
 api_router.include_router(places.router)
 api_router.include_router(feedback.router)
+api_router.include_router(geocoding.router)
 

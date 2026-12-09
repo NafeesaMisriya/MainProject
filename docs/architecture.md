@@ -1,4 +1,4 @@
-# RouteWise Architecture (Phase 1 — Zero-Cost Foundation)
+# RouteWise Architecture (Phases 1–4 — Zero-Cost Edition)
 
 ## 1. System Overview
 
@@ -61,10 +61,10 @@ flowchart TB
   - `registry.py`: Config-driven `ProviderRegistry`.
 - `app/api/v1/health.py`: `GET /api/v1/health` reporting live DB check, non-secret provider readiness, active safety flags, cache stats, and budget snapshot.
 - `app/api/v1/preferences.py`: `GET /api/v1/preferences` and `PUT /api/v1/preferences` persisting configurable user preferences in SQLite (`users` + `user_preferences`) with sensible defaults when missing.
-- `app/api/v1/recommendations.py`, `places.py`, `feedback.py`: `POST /api/v1/recommendations/explore`, `POST /api/v1/recommendations/more`, `GET /api/v1/places/{place_id}`, `POST /api/v1/feedback/recommendations`, `GET/DELETE /api/v1/saved-places`, and `DELETE /api/v1/feedback/dismissed`.
-- `app/services/discovery_service.py`, `recommendation_engine.py`, `ranking_service.py`: Geohash (precision 6) TTL cache, per-user/per-provider budget guard, dev-only Overpass fallback, deduplication, deterministic open-data-aware scoring (neutral `0.5` for missing ratings/hours, Bayesian rating adjustment, time/trip-purpose context, adaptive feedback affinity), and category diversity ranking.
+- `app/api/v1/recommendations.py`, `geocoding.py`, `places.py`, `feedback.py`: `POST /api/v1/recommendations/explore`, `POST /api/v1/recommendations/route`, `POST /api/v1/recommendations/more`, `GET /api/v1/geocoding/search`, `GET /api/v1/places/{place_id}`, `POST /api/v1/feedback/recommendations`, `GET/DELETE /api/v1/saved-places`, and `DELETE /api/v1/feedback/dismissed`.
+- `app/services/discovery_service.py`, `route_service.py`, `recommendation_engine.py`, `ranking_service.py`: Geohash (precision 6) TTL cache, route corridor sampling (capped at 4–5 samples), top-K (3) real detour computation via `RoutingProvider`, per-user/per-provider budget guard, dev-only Overpass fallback, deduplication, single shared open-data-aware scoring engine for both Explore & Destination modes (neutral `0.5` for missing ratings/hours, Bayesian rating adjustment, detour penalty, time/trip-purpose context, adaptive feedback affinity), and category diversity ranking.
 
-## 3. Mobile Module Layout (`mobile/` — Phases 1–3 Implemented)
+## 3. Mobile Module Layout (`mobile/` — Phases 1–4 Implemented)
 
 - `lib/main.dart`: `ProviderScope` root entry point.
 - `lib/app/`: `RouteWiseApp` (`app.dart` routing first-launch onboarding vs map) and Material 3 light/dark themes (`theme/app_theme.dart`).
@@ -73,11 +73,12 @@ flowchart TB
 - `lib/core/logging/app_logger.dart`: Structured logger redacting tokens/API keys and `>2`-decimal coordinates.
 - `lib/core/network/api_client.dart`: Configured `Dio` provider with request/response/error logging and debug-only quota override header support.
 - `lib/core/location/`: Abstract `LocationService` + foreground-only `GeolocatorLocationService` (`geolocator: 14.2.0`) and typed `UserLocation` / `LocationStatus` models (approximate & stale detection).
-- `lib/data/models/` & `lib/data/repositories/`: Typed `HealthStatus` (`health_repository.dart`) and `UserPreferences` (`preferences_repository.dart` backed by `shared_preferences: 2.5.6` + best-effort backend sync).
+- `lib/data/models/` & `lib/data/repositories/`: Typed `HealthStatus` (`health_repository.dart`), `UserPreferences` (`preferences_repository.dart` backed by `shared_preferences: 2.5.6` + best-effort backend sync), `RecommendationFeed`/`CanonicalPlace` (`recommendation_repository.dart`), and `RoutePlan`/`GeocodeCandidate` (`destination_repository.dart`).
 - `lib/features/onboarding/`, `lib/features/preferences/`, `lib/features/settings/`: First-launch onboarding (foreground location rationale + safety reminder + configurable category/radius/price/voice prefs), Riverpod `PreferencesNotifier`, and Settings screen (edit, reset, clear local data, permission guidance).
 - `lib/features/location/`: `LocationNotifier` state machine (`checking`, `permissionDenied`, `permissionDeniedForever`, `serviceDisabled`, `unavailable`, `ready`) + `LocationRecoveryCard` with actionable recovery buttons.
+- `lib/features/explore/`, `lib/features/destination/`, `lib/features/recommendations/`: Unified Explore & Destination mode controllers (`ExploreNotifier` with movement/cooldown thresholds & offline cache; `DestinationNotifier` with 500 ms debounced geocoding, last-valid-route preservation on reroute failure, and explicit Clear confirmation), `DestinationSearchBar`, shared `ExploreBottomPanel` (showing detour previews in Destination mode), and `PlaceDetailsSheet`.
 - `lib/features/map/`:
   - `providers/map_foundation_provider.dart`: Riverpod state tracking MapLibre style load and backend health check with retry.
-  - `presentation/home_map_screen.dart`: Full-screen `MapLibreMap` (`maplibre_gl: 0.28.1`) rendering OpenFreeMap vector tiles, live foreground location indicator + recenter FAB, `LocationRecoveryCard`, `BackendStatusBanner`, Settings access, and mandatory visible corner `AttributionBadge`.
+  - `presentation/home_map_screen.dart`: Full-screen `MapLibreMap` (`maplibre_gl: 0.28.1`) rendering OpenFreeMap vector tiles, route polyline + destination pin + recommendation markers, live foreground location indicator + recenter FAB, `DestinationSearchBar`, `LocationRecoveryCard`, `BackendStatusBanner`, Settings access, and mandatory visible corner `AttributionBadge` (MapLibre, OpenFreeMap, OSM ODbL, Geoapify, OpenRouteService).
 
 

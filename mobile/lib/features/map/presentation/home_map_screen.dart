@@ -9,6 +9,8 @@ import 'package:routewise/core/config/app_config.dart';
 import 'package:routewise/core/location/location_models.dart';
 import 'package:routewise/data/models/recommendation.dart';
 import 'package:routewise/features/debug_panel/debug_panel_sheet.dart';
+import 'package:routewise/features/destination/presentation/destination_search_bar.dart';
+import 'package:routewise/features/destination/providers/destination_provider.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
 import 'package:routewise/features/location/presentation/location_recovery_card.dart';
 import 'package:routewise/features/location/providers/location_provider.dart';
@@ -69,13 +71,60 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     );
   }
 
-  Future<void> _syncRecommendationMarkers(ExploreState exploreState) async {
+  Future<void> _syncMapOverlays(
+    ExploreState exploreState,
+    DestinationState destState,
+  ) async {
     final controller = _mapController;
     if (controller == null || !_styleLoaded) return;
     try {
+      await controller.clearLines();
       await controller.clearCircles();
-      for (final item in exploreState.visibleItems) {
-        final isSelected = exploreState.selectedPlaceId == item.place.placeId;
+
+      if (destState.isActive && destState.routePlan != null) {
+        final routePoints = destState.routePlan!.geometryPoints
+            .map((pt) => LatLng(pt.latitude, pt.longitude))
+            .toList();
+        if (routePoints.length >= 2) {
+          await controller.addLine(
+            LineOptions(
+              geometry: routePoints,
+              lineColor: '#0F766E',
+              lineWidth: 5.0,
+              lineOpacity: 0.9,
+            ),
+          );
+        }
+      }
+
+      if (destState.activeDestination != null) {
+        final dest = destState.activeDestination!;
+        await controller.addCircle(
+          CircleOptions(
+            geometry: LatLng(dest.location.latitude, dest.location.longitude),
+            circleRadius: 11.0,
+            circleColor: '#DC2626',
+            circleStrokeWidth: 2.5,
+            circleStrokeColor: '#FFFFFF',
+          ),
+        );
+      }
+
+      final visibleItems = destState.isActive
+          ? destState.items
+                .where(
+                  (item) => !exploreState.dismissedPlaceIds.contains(
+                    item.place.placeId,
+                  ),
+                )
+                .toList()
+          : exploreState.visibleItems;
+      final selectedPlaceId = destState.isActive
+          ? destState.selectedPlaceId
+          : exploreState.selectedPlaceId;
+
+      for (final item in visibleItems) {
+        final isSelected = selectedPlaceId == item.place.placeId;
         await controller.addCircle(
           CircleOptions(
             geometry: LatLng(item.place.latitude, item.place.longitude),
@@ -88,6 +137,36 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
       }
     } catch (_) {
       // Map controller may be disposing during screen transitions.
+    }
+  }
+
+  Future<void> _confirmClearDestination() async {
+    final dest = ref.read(destinationProvider).activeDestination;
+    if (dest == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('clear_destination_dialog'),
+        title: const Text('Clear destination?'),
+        content: Text(
+          'Stop routing to ${dest.name} and return to Explore mode?',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('cancel_clear_destination_button'),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Keep destination'),
+          ),
+          FilledButton(
+            key: const Key('confirm_clear_destination_button'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Clear destination'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      ref.read(destinationProvider.notifier).clearDestination();
     }
   }
 
@@ -119,6 +198,8 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     final locNotifier = ref.read(locationProvider.notifier);
     final exploreState = ref.watch(exploreProvider);
     final exploreNotifier = ref.read(exploreProvider.notifier);
+    final destState = ref.watch(destinationProvider);
+    final destNotifier = ref.read(destinationProvider.notifier);
 
     // Proactive Explore trigger: discover automatically once a usable location exists.
     ref.listen<LocationState>(locationProvider, (previous, next) {
@@ -130,21 +211,46 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
         }
         final prefs = ref.read(preferencesProvider).preferences;
         exploreNotifier.onLocationUpdate(loc, prefs);
+        if (ref.read(destinationProvider).isActive) {
+          destNotifier.onLocationUpdate(loc, prefs);
+        }
       }
     });
 
-    // Re-rank Explore feed whenever user preferences change (AC-21).
+    // Re-rank Explore or Destination feed whenever user preferences change (AC-21).
     ref.listen<PreferencesState>(preferencesProvider, (previous, next) {
       if (previous?.preferences != next.preferences) {
         exploreNotifier.onPreferencesChanged(next.preferences);
+        if (ref.read(destinationProvider).isActive) {
+          destNotifier.onPreferencesChanged(next.preferences);
+        }
       }
     });
 
-    // Keep MapLibre recommendation markers synced with visible feed.
+    // Keep MapLibre recommendation markers synced with visible Explore feed.
     ref.listen<ExploreState>(exploreProvider, (previous, next) {
       if (previous?.visibleItems != next.visibleItems ||
+          previous?.selectedPlaceId != next.selectedPlaceId ||
+          previous?.dismissedPlaceIds != next.dismissedPlaceIds) {
+        _syncMapOverlays(next, ref.read(destinationProvider));
+      }
+    });
+
+    // Keep MapLibre route polyline, destination pin, and route markers synced.
+    ref.listen<DestinationState>(destinationProvider, (previous, next) {
+      if (previous?.routePlan != next.routePlan ||
+          previous?.activeDestination != next.activeDestination ||
+          previous?.items != next.items ||
           previous?.selectedPlaceId != next.selectedPlaceId) {
-        _syncRecommendationMarkers(next);
+        _syncMapOverlays(ref.read(exploreProvider), next);
+        if (previous?.routePlan != next.routePlan &&
+            next.routePlan != null &&
+            next.routePlan!.geometryPoints.isNotEmpty) {
+          final mid = next
+              .routePlan!
+              .geometryPoints[next.routePlan!.geometryPoints.length ~/ 2];
+          _centerOnLatLng(mid.latitude, mid.longitude, zoom: 11.0);
+        }
       }
     });
 
@@ -175,7 +281,10 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                 _hasCenteredOnUser = true;
                 _centerOnLatLng(loc.latitude, loc.longitude);
               }
-              _syncRecommendationMarkers(ref.read(exploreProvider));
+              _syncMapOverlays(
+                ref.read(exploreProvider),
+                ref.read(destinationProvider),
+              );
             },
           );
 
@@ -220,6 +329,24 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                     ],
                   ),
                   const SizedBox(height: 8),
+                  if (locState.status == LocationStatus.ready) ...[
+                    DestinationSearchBar(
+                      destinationState: destState,
+                      onQueryChanged: (query) =>
+                          destNotifier.onSearchQueryChanged(
+                            query,
+                            biasLocation: locState.location,
+                          ),
+                      onSelectCandidate: (candidate) {
+                        final loc = locState.location;
+                        if (loc == null) return;
+                        final prefs = ref.read(preferencesProvider).preferences;
+                        destNotifier.setDestination(candidate, loc, prefs);
+                      },
+                      onRequestClearDestination: _confirmClearDestination,
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   LocationRecoveryCard(
                     locationState: locState,
                     onGrantPermission: locNotifier.requestPermissionAndFetch,
@@ -266,10 +393,34 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                     ),
                     if (locState.status == LocationStatus.ready) ...[
                       ExploreBottomPanel(
-                        exploreState: exploreState,
-                        onRefresh: exploreNotifier.refreshManual,
+                        exploreState: destState.isActive
+                            ? ExploreState(
+                                items: destState.items,
+                                isLoading: destState.isLoading,
+                                isRefreshing: destState.isRefreshing,
+                                limitedMode: destState.limitedMode,
+                                limitedReason: destState.limitedReason,
+                                errorMessage: destState.errorMessage,
+                                providerUsed: destState.providerUsed,
+                                attribution: destState.attribution,
+                                focusCategory: destState.focusCategory,
+                                tripPurpose: destState.tripPurpose,
+                                selectedPlaceId: destState.selectedPlaceId,
+                                savedPlaceIds: exploreState.savedPlaceIds,
+                                dismissedPlaceIds:
+                                    exploreState.dismissedPlaceIds,
+                              )
+                            : exploreState,
+                        isDestinationMode: destState.isActive,
+                        onRefresh: destState.isActive
+                            ? destNotifier.refreshManual
+                            : exploreNotifier.refreshManual,
                         onSelectPlace: (item) {
-                          exploreNotifier.selectPlace(item.place.placeId);
+                          if (destState.isActive) {
+                            destNotifier.selectPlace(item.place.placeId);
+                          } else {
+                            exploreNotifier.selectPlace(item.place.placeId);
+                          }
                           _centerOnLatLng(
                             item.place.latitude,
                             item.place.longitude,
@@ -280,10 +431,18 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                         onSave: (place) => exploreNotifier.savePlace(place),
                         onDismiss: (place) =>
                             exploreNotifier.dismissPlace(place),
-                        onLoadMore: exploreNotifier.loadMore,
-                        onFocusCategory: exploreNotifier.applyFocusCategory,
-                        onTripPurpose: exploreNotifier.applyTripPurpose,
-                        onClearFocus: exploreNotifier.clearFocus,
+                        onLoadMore: destState.isActive
+                            ? destNotifier.refreshManual
+                            : exploreNotifier.loadMore,
+                        onFocusCategory: destState.isActive
+                            ? destNotifier.applyFocusCategory
+                            : exploreNotifier.applyFocusCategory,
+                        onTripPurpose: destState.isActive
+                            ? destNotifier.applyTripPurpose
+                            : exploreNotifier.applyTripPurpose,
+                        onClearFocus: destState.isActive
+                            ? destNotifier.clearFocus
+                            : exploreNotifier.clearFocus,
                         onOpenDebugPanel: kDebugMode
                             ? () {
                                 showModalBottomSheet<void>(

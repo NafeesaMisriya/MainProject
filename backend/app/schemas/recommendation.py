@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from app.schemas.common import GeoPoint
 from app.schemas.place import CanonicalPlace
 from app.schemas.preferences import UserPreferencesSchema
+from app.schemas.route import RoutePlan
 
 
 class ExploreRequest(BaseModel):
@@ -31,8 +32,12 @@ class RouteRecommendationRequest(BaseModel):
 
     current_location: GeoPoint
     destination: GeoPoint
+    destination_name: str | None = None
     encoded_polyline: str | None = None
     categories: list[str] | None = None
+    focus_category: str | None = None
+    trip_purpose: str | None = None
+    local_hour: int | None = Field(default=None, ge=0, le=23)
     max_detour_minutes: int = Field(default=15, ge=1, le=120)
     preferences: UserPreferencesSchema | None = None
     previously_shown_place_ids: list[str] = Field(default_factory=list)
@@ -65,6 +70,7 @@ class RecommendationFeedResponse(BaseModel):
     mode: Literal["explore", "destination"]
     generated_at: datetime
     recommendations: list[RecommendationItem] = Field(default_factory=list)
+    route: RoutePlan | None = None
     limited_mode: bool = False
     limited_reason: str | None = None
     provider_used: str
