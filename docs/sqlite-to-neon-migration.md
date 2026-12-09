@@ -106,3 +106,4 @@ If health checks or API verification fail after cutover:
 - [ ] `GET https://<existing-render-url>/api/v1/account/me` with invalid Bearer returns `401`.
 - [ ] Signed-in Google user saves preferences & a saved place → trigger Render manual redeploy/restart → re-fetch preferences & saved places and confirm persistence in Neon PostgreSQL.
 - [ ] Local dev (`cd backend; .\run_local.ps1`) still runs against local SQLite cleanly.
+

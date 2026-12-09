@@ -158,3 +158,4 @@ async def test_sqlite_backup_inspect_and_idempotent_migration_preserves_all_reco
     mig2 = migrate_sqlite_to_target(src_db, dst_sync_url)
     assert mig2.target_counts_after == insp.table_counts
     assert all(v == 0 for v in mig2.inserted_counts.values())
+
