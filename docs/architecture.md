@@ -1,4 +1,4 @@
-# RouteWise Architecture (Phases 1–5 — Zero-Cost Edition)
+# RouteWise Architecture (Phases 1–6 — Zero-Cost Edition)
 
 ## 1. System Overview
 
@@ -64,7 +64,7 @@ flowchart TB
 - `app/api/v1/recommendations.py`, `geocoding.py`, `journeys.py`, `places.py`, `feedback.py`: `POST /api/v1/recommendations/explore`, `POST /api/v1/recommendations/route`, `POST /api/v1/recommendations/more`, `GET /api/v1/geocoding/search`, `/api/v1/journeys` lifecycle (`start`, `add_stop`, `complete`, `skip`, `reorder`, `reroute`, `replace-destination`, `clear`), `GET /api/v1/places/{place_id}`, `POST /api/v1/feedback/recommendations`, `GET/DELETE /api/v1/saved-places`, and `DELETE /api/v1/feedback/dismissed`.
 - `app/services/discovery_service.py`, `route_service.py`, `journey_service.py`, `recommendation_engine.py`, `ranking_service.py`: Geohash (precision 6) TTL cache, route corridor sampling (capped at 4–5 samples), top-K (3) real detour computation via `RoutingProvider`, server-side Destination Invariant state machine (`JourneyService` preserving `original_destination` across intermediate stops and requiring explicit confirmation for destination replacement), per-user/per-provider budget guard, dev-only Overpass fallback, deduplication, single shared open-data-aware scoring engine for both Explore & Destination modes, and category diversity ranking.
 
-## 3. Mobile Module Layout (`mobile/` — Phases 1–5 Implemented)
+## 3. Mobile Module Layout (`mobile/` — Phases 1–6 Implemented)
 
 - `lib/main.dart`: `ProviderScope` root entry point.
 - `lib/app/`: `RouteWiseApp` (`app.dart` routing first-launch onboarding vs map) and Material 3 light/dark themes (`theme/app_theme.dart`).
@@ -76,7 +76,8 @@ flowchart TB
 - `lib/data/models/` & `lib/data/repositories/`: Typed `HealthStatus` (`health_repository.dart`), `UserPreferences` (`preferences_repository.dart` backed by `shared_preferences: 2.5.6` + best-effort backend sync), `RecommendationFeed`/`CanonicalPlace` (`recommendation_repository.dart`), and `RoutePlan`/`GeocodeCandidate` (`destination_repository.dart`).
 - `lib/features/onboarding/`, `lib/features/preferences/`, `lib/features/settings/`: First-launch onboarding (foreground location rationale + safety reminder + configurable category/radius/price/voice prefs), Riverpod `PreferencesNotifier`, and Settings screen (edit, reset, clear local data, permission guidance).
 - `lib/features/location/`: `LocationNotifier` state machine (`checking`, `permissionDenied`, `permissionDeniedForever`, `serviceDisabled`, `unavailable`, `ready`) + `LocationRecoveryCard` with actionable recovery buttons.
-- `lib/core/navigation/navigation_handoff_service.dart` + `MainActivity.kt` (`routewise/navigation_handoff` `MethodChannel`): Optional user-triggered hand-off of ONLY the active leg to Google Maps (`google.navigation:` / `geo:` / browser fallback) while RouteWise retains all journey state.
+- `lib/core/navigation/navigation_handoff_service.dart` + `lib/core/voice/voice_services.dart` + `MainActivity.kt` (`routewise/navigation_handoff` and `routewise/voice` `MethodChannel`s): Optional user-triggered hand-off of ONLY the active leg to Google Maps, and zero-cost native Android `SpeechRecognizer` (push-to-talk, `RECORD_AUDIO` requested only on tap) + `TextToSpeech` bridge.
+- `lib/features/voice/`: Deterministic `VoiceIntentParser` (`domain/voice_intent_parser.dart`), `VoiceNotifier` (`providers/voice_provider.dart` with 120s short-lived conversation context, clarification prompts on ambiguity, Destination Invariant preservation, and shared calls to `ExploreNotifier`/`DestinationNotifier`/`JourneyNotifier`), and `VoiceAssistantSheet` (`presentation/voice_assistant_sheet.dart` with visible transcript, stop-speaking control, and typed command fallback).
 - `lib/features/explore/`, `lib/features/destination/`, `lib/features/journey/`, `lib/features/recommendations/`: Unified Explore, Destination & Journey controllers (`ExploreNotifier`; `DestinationNotifier`; `JourneyNotifier` with intermediate stop lifecycle, off-route detection & last-valid-route preservation, and advisory step guidance), `DestinationSearchBar`, `JourneyGuidanceBanner`, shared `ExploreBottomPanel`, and `PlaceDetailsSheet` (`Add as stop` / `Navigate there`).
 - `lib/features/map/`:
   - `providers/map_foundation_provider.dart`: Riverpod state tracking MapLibre style load and backend health check with retry.

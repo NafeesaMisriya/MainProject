@@ -24,6 +24,8 @@ import 'package:routewise/features/preferences/providers/preferences_provider.da
 import 'package:routewise/features/recommendations/presentation/explore_bottom_panel.dart';
 import 'package:routewise/features/recommendations/presentation/place_details_sheet.dart';
 import 'package:routewise/features/settings/presentation/settings_screen.dart';
+import 'package:routewise/features/voice/presentation/voice_assistant_sheet.dart';
+import 'package:routewise/features/voice/providers/voice_provider.dart';
 
 typedef MapCanvasBuilder = Widget Function(
   BuildContext context,
@@ -237,6 +239,8 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     final destNotifier = ref.read(destinationProvider.notifier);
     final journeyState = ref.watch(journeyProvider);
     final journeyNotifier = ref.read(journeyProvider.notifier);
+    final voiceState = ref.watch(voiceProvider);
+    final voiceNotifier = ref.read(voiceProvider.notifier);
 
     // Proactive Explore trigger: discover automatically once a usable location exists.
     ref.listen<LocationState>(locationProvider, (previous, next) {
@@ -466,23 +470,55 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                       alignment: Alignment.centerRight,
                       child: Padding(
                         padding: const EdgeInsets.only(bottom: 8),
-                        child: FloatingActionButton.small(
-                          key: const Key('recenter_location_fab'),
-                          heroTag: 'recenter_location',
-                          tooltip: 'Center on my location',
-                          onPressed: () {
-                            final loc = locState.location;
-                            if (loc != null) {
-                              _centerOnLatLng(loc.latitude, loc.longitude);
-                            } else {
-                              locNotifier.requestPermissionAndFetch();
-                            }
-                          },
-                          child: Icon(
-                            locState.status == LocationStatus.ready
-                                ? Icons.my_location
-                                : Icons.location_searching,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (voiceState.isSpeaking) ...[
+                              FilledButton.tonalIcon(
+                                key: const Key('voice_stop_speaking_button'),
+                                onPressed: voiceNotifier.stopSpeaking,
+                                icon: const Icon(Icons.volume_off, size: 16),
+                                label: const Text('Stop speaking'),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            FloatingActionButton.small(
+                              key: const Key('voice_mic_fab'),
+                              heroTag: 'voice_mic',
+                              tooltip: 'Voice assistant (push-to-talk)',
+                              onPressed: () {
+                                showModalBottomSheet<void>(
+                                  context: context,
+                                  isScrollControlled: true,
+                                  builder: (_) => const VoiceAssistantSheet(),
+                                );
+                              },
+                              child: Icon(
+                                voiceState.isListening
+                                    ? Icons.mic
+                                    : Icons.mic_none,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FloatingActionButton.small(
+                              key: const Key('recenter_location_fab'),
+                              heroTag: 'recenter_location',
+                              tooltip: 'Center on my location',
+                              onPressed: () {
+                                final loc = locState.location;
+                                if (loc != null) {
+                                  _centerOnLatLng(loc.latitude, loc.longitude);
+                                } else {
+                                  locNotifier.requestPermissionAndFetch();
+                                }
+                              },
+                              child: Icon(
+                                locState.status == LocationStatus.ready
+                                    ? Icons.my_location
+                                    : Icons.location_searching,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),

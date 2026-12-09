@@ -3,6 +3,8 @@
     <!-- Foreground-only location permissions (Phase 2). No background location requested. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <!-- Push-to-talk microphone permission (Phase 6). Requested only on user tap; no always-listening. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="RouteWise"
         android:name="${applicationName}"
@@ -44,6 +46,12 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
         </intent>
     </queries>
 </manifest>

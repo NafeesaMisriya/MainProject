@@ -1,0 +1,139 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:routewise/app/app.dart';
+import 'package:routewise/core/location/location_models.dart';
+import 'package:routewise/core/location/location_service.dart';
+import 'package:routewise/core/navigation/navigation_handoff_service.dart';
+import 'package:routewise/core/voice/voice_services.dart';
+import 'package:routewise/data/models/health_status.dart';
+import 'package:routewise/data/models/recommendation.dart';
+import 'package:routewise/data/repositories/health_repository.dart';
+import 'package:routewise/data/repositories/journey_repository.dart';
+import 'package:routewise/data/repositories/recommendation_repository.dart';
+
+import 'explore_provider_test.dart';
+import 'journey_provider_test.dart';
+import 'location_provider_test.dart';
+import 'voice_provider_test.dart';
+
+class _OkHealthRepo extends HealthRepository {
+  _OkHealthRepo() : super(Dio());
+
+  @override
+  Future<HealthStatus> fetchHealth() async => const HealthStatus(
+    status: 'ok',
+    app: 'RouteWise',
+    version: '0.1.0',
+    environment: 'development',
+    database: 'ok',
+    providers: <String, ProviderHealthInfo>{},
+    flags: <String, bool>{},
+  );
+}
+
+void main() {
+  testWidgets(
+    'Phase 6: Mic FAB opens VoiceAssistantSheet, shows transcript & spoken reply, filters feed, and stops speaking',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'routewise_onboarding_completed': true,
+      });
+
+      final fakeEngine = FakeVoiceEngineService();
+      final fakeLocation = FakeLocationService(
+        currentFix: UserLocation(
+          latitude: 10.06,
+          longitude: 76.62,
+          accuracyMeters: 10.0,
+          timestamp: DateTime.now(),
+        ),
+      );
+      final fakeExploreRepo = FakeRecommendationRepository(({
+        required double latitude,
+        required double longitude,
+        String? focusCategory,
+        String? tripPurpose,
+        bool isMore = false,
+      }) async {
+        return RecommendationFeed(
+          mode: 'explore',
+          generatedAt: DateTime.now().toUtc(),
+          recommendations: const [
+            RecommendationItem(
+              place: CanonicalPlace(
+                placeId: 'p-cafe-1',
+                provider: 'local_fixture',
+                name: 'Town Corner Cafe',
+                category: 'cafe',
+                latitude: 10.061,
+                longitude: 76.621,
+                distanceMeters: 220.0,
+                attribution: 'Synthetic',
+              ),
+              score: 0.88,
+              reasons: ['Matches your cafe preference'],
+            ),
+          ],
+          limitedMode: false,
+          providerUsed: 'local_fixture',
+          attribution: 'Synthetic',
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            healthRepositoryProvider.overrideWithValue(_OkHealthRepo()),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+            recommendationRepositoryProvider.overrideWithValue(fakeExploreRepo),
+            journeyRepositoryProvider.overrideWithValue(
+              FakeJourneyRepository(),
+            ),
+            navigationHandoffServiceProvider.overrideWithValue(
+              FakeNavigationHandoffService(),
+            ),
+            voiceEngineServiceProvider.overrideWithValue(fakeEngine),
+          ],
+          child: RouteWiseApp(
+            mapBuilder: (context, styleUrl, onStyleLoaded) => const ColoredBox(
+              key: Key('stub_map_canvas'),
+              color: Colors.teal,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap Mic FAB -> opens push-to-talk VoiceAssistantSheet
+      expect(find.byKey(const Key('voice_mic_fab')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('voice_mic_fab')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('voice_assistant_sheet')), findsOneWidget);
+
+      // Submit a voice/text request ("Find cafes")
+      await tester.enterText(
+        find.byKey(const Key('voice_text_input')),
+        'Find cafes',
+      );
+      await tester.tap(find.byKey(const Key('voice_send_button')));
+      await tester.pumpAndSettle();
+
+      // Visible transcript + spoken reply + Stop speaking control
+      expect(find.text('You: Find cafes'), findsOneWidget);
+      expect(find.textContaining('Town Corner Cafe'), findsWidgets);
+      expect(
+        find.byKey(const Key('sheet_stop_speaking_button')),
+        findsOneWidget,
+      );
+
+      // Tap Stop speaking -> silences TTS immediately
+      await tester.tap(find.byKey(const Key('sheet_stop_speaking_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('sheet_stop_speaking_button')), findsNothing);
+    },
+  );
+}
