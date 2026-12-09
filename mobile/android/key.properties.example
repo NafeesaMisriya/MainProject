@@ -1,0 +1,7 @@
+# Copy this file to mobile/android/key.properties (ignored by Git).
+# NEVER commit key.properties or your .jks/.keystore file.
+storeFile=C:/Users/Admin/routewise-release.jks
+storePassword=REPLACE_WITH_YOUR_STORE_PASSWORD
+keyAlias=routewise-release
+keyPassword=REPLACE_WITH_YOUR_KEY_PASSWORD
+

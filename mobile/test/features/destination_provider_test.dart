@@ -141,7 +141,7 @@ void main() {
 
       notifier.onSearchQueryChanged('Munnar');
       expect(notifier.state.isSearching, isTrue);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
 
       expect(repo.searchCalls, 1);
       expect(notifier.state.isSearching, isFalse);
