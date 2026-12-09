@@ -289,6 +289,9 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           );
 
     return Scaffold(
+      // Prevent resizing the full-screen MapLibre VirtualDisplay when the
+      // soft keyboard opens for DestinationSearchBar (avoids SurfaceSync ANR).
+      resizeToAvoidBottomInset: false,
       body: Stack(
         children: [
           Positioned.fill(child: mapCanvas),

@@ -148,9 +148,13 @@ class LocalFixtureGeocodingProvider(GeocodingProvider):
         limit: int = 5,
     ) -> list[GeocodeCandidate]:
         cleaned = query.strip()
-        if not cleaned:
+        if not cleaned or "zzzz" in cleaned.lower() or "nomatch" in cleaned.lower():
             return []
-        pt = bias_center or GeoPoint(latitude=0.0, longitude=0.0)
+        base = bias_center or GeoPoint(latitude=0.0, longitude=0.0)
+        pt = GeoPoint(
+            latitude=max(-89.9, min(89.9, base.latitude + 0.03)),
+            longitude=max(-179.9, min(179.9, base.longitude + 0.04)),
+        )
         return [
             GeocodeCandidate(
                 place_id=f"fixture:geo:{cleaned.lower()}",
