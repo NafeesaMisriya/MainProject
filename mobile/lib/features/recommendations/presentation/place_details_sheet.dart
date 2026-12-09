@@ -9,12 +9,16 @@ class PlaceDetailsSheet extends StatelessWidget {
     super.key,
     required this.item,
     required this.isSaved,
+    this.hasActiveJourney = false,
+    this.onAddStopOrNavigate,
     required this.onSave,
     required this.onDismiss,
   });
 
   final RecommendationItem item;
   final bool isSaved;
+  final bool hasActiveJourney;
+  final VoidCallback? onAddStopOrNavigate;
   final void Function(String collection) onSave;
   final VoidCallback onDismiss;
 
@@ -135,7 +139,23 @@ class PlaceDetailsSheet extends StatelessWidget {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  FilledButton.icon(
+                  if (onAddStopOrNavigate != null)
+                    FilledButton.icon(
+                      key: const Key('details_add_stop_or_navigate_button'),
+                      onPressed: () {
+                        onAddStopOrNavigate!();
+                        Navigator.of(context).pop();
+                      },
+                      icon: Icon(
+                        hasActiveJourney
+                            ? Icons.add_location_alt_outlined
+                            : Icons.directions,
+                      ),
+                      label: Text(
+                        hasActiveJourney ? 'Add as stop' : 'Navigate there',
+                      ),
+                    ),
+                  FilledButton.tonalIcon(
                     key: const Key('details_save_button'),
                     onPressed: () {
                       onSave('saved');

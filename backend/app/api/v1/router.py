@@ -6,6 +6,7 @@ from app.api.v1 import (
     feedback,
     geocoding,
     health,
+    journeys,
     places,
     preferences,
     recommendations,
@@ -18,4 +19,5 @@ api_router.include_router(recommendations.router)
 api_router.include_router(places.router)
 api_router.include_router(feedback.router)
 api_router.include_router(geocoding.router)
+api_router.include_router(journeys.router)
 

@@ -7,11 +7,14 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:routewise/core/config/app_config.dart';
 import 'package:routewise/core/location/location_models.dart';
+import 'package:routewise/data/models/journey_models.dart';
 import 'package:routewise/data/models/recommendation.dart';
 import 'package:routewise/features/debug_panel/debug_panel_sheet.dart';
 import 'package:routewise/features/destination/presentation/destination_search_bar.dart';
 import 'package:routewise/features/destination/providers/destination_provider.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
+import 'package:routewise/features/journey/presentation/journey_guidance_banner.dart';
+import 'package:routewise/features/journey/providers/journey_provider.dart';
 import 'package:routewise/features/location/presentation/location_recovery_card.dart';
 import 'package:routewise/features/location/providers/location_provider.dart';
 import 'package:routewise/features/map/presentation/widgets/attribution_badge.dart';
@@ -74,6 +77,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
   Future<void> _syncMapOverlays(
     ExploreState exploreState,
     DestinationState destState,
+    JourneyControllerState journeyState,
   ) async {
     final controller = _mapController;
     if (controller == null || !_styleLoaded) return;
@@ -81,8 +85,10 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
       await controller.clearLines();
       await controller.clearCircles();
 
-      if (destState.isActive && destState.routePlan != null) {
-        final routePoints = destState.routePlan!.geometryPoints
+      final activeRoute = journeyState.routePlan ?? destState.routePlan;
+      if ((journeyState.isActive || destState.isActive) &&
+          activeRoute != null) {
+        final routePoints = activeRoute.geometryPoints
             .map((pt) => LatLng(pt.latitude, pt.longitude))
             .toList();
         if (routePoints.length >= 2) {
@@ -97,11 +103,27 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
         }
       }
 
-      if (destState.activeDestination != null) {
-        final dest = destState.activeDestination!;
+      // Draw pending/active intermediate stop pins (amber) if any.
+      final stops = journeyState.journey?.remainingStops ?? const [];
+      for (final stop in stops) {
         await controller.addCircle(
           CircleOptions(
-            geometry: LatLng(dest.location.latitude, dest.location.longitude),
+            geometry: LatLng(stop.location.latitude, stop.location.longitude),
+            circleRadius: 10.0,
+            circleColor: '#7C3AED',
+            circleStrokeWidth: 2.5,
+            circleStrokeColor: '#FFFFFF',
+          ),
+        );
+      }
+
+      final destLoc =
+          journeyState.journey?.originalDestination.location ??
+          destState.activeDestination?.location;
+      if (destLoc != null) {
+        await controller.addCircle(
+          CircleOptions(
+            geometry: LatLng(destLoc.latitude, destLoc.longitude),
             circleRadius: 11.0,
             circleColor: '#DC2626',
             circleStrokeWidth: 2.5,
@@ -141,16 +163,16 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
   }
 
   Future<void> _confirmClearDestination() async {
-    final dest = ref.read(destinationProvider).activeDestination;
-    if (dest == null) return;
+    final destName =
+        ref.read(journeyProvider).journey?.originalDestination.name ??
+        ref.read(destinationProvider).activeDestination?.name;
+    if (destName == null) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         key: const Key('clear_destination_dialog'),
         title: const Text('Clear destination?'),
-        content: Text(
-          'Stop routing to ${dest.name} and return to Explore mode?',
-        ),
+        content: Text('Stop routing to $destName and return to Explore mode?'),
         actions: [
           TextButton(
             key: const Key('cancel_clear_destination_button'),
@@ -167,21 +189,34 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     );
     if (confirmed == true && mounted) {
       ref.read(destinationProvider.notifier).clearDestination();
+      await ref.read(journeyProvider.notifier).clearJourney();
     }
   }
 
   void _openPlaceDetails(RecommendationItem item) {
     final exploreNotifier = ref.read(exploreProvider.notifier);
+    final journeyNotifier = ref.read(journeyProvider.notifier);
     final isSaved = ref
         .read(exploreProvider)
         .savedPlaceIds
         .contains(item.place.placeId);
+    final hasActiveJourney =
+        ref.read(journeyProvider).isActive ||
+        ref.read(destinationProvider).isActive;
+    final currentLoc = ref.read(locationProvider).location;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (_) => PlaceDetailsSheet(
         item: item,
         isSaved: isSaved,
+        hasActiveJourney: hasActiveJourney,
+        onAddStopOrNavigate: currentLoc != null
+            ? () => journeyNotifier.addIntermediateStop(
+                place: item.place,
+                currentLocation: currentLoc,
+              )
+            : null,
         onSave: (collection) =>
             exploreNotifier.savePlace(item.place, collection: collection),
         onDismiss: () => exploreNotifier.dismissPlace(item.place),
@@ -200,6 +235,8 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     final exploreNotifier = ref.read(exploreProvider.notifier);
     final destState = ref.watch(destinationProvider);
     final destNotifier = ref.read(destinationProvider.notifier);
+    final journeyState = ref.watch(journeyProvider);
+    final journeyNotifier = ref.read(journeyProvider.notifier);
 
     // Proactive Explore trigger: discover automatically once a usable location exists.
     ref.listen<LocationState>(locationProvider, (previous, next) {
@@ -213,6 +250,9 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
         exploreNotifier.onLocationUpdate(loc, prefs);
         if (ref.read(destinationProvider).isActive) {
           destNotifier.onLocationUpdate(loc, prefs);
+        }
+        if (ref.read(journeyProvider).isActive) {
+          journeyNotifier.onLocationUpdate(loc);
         }
       }
     });
@@ -232,7 +272,11 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
       if (previous?.visibleItems != next.visibleItems ||
           previous?.selectedPlaceId != next.selectedPlaceId ||
           previous?.dismissedPlaceIds != next.dismissedPlaceIds) {
-        _syncMapOverlays(next, ref.read(destinationProvider));
+        _syncMapOverlays(
+          next,
+          ref.read(destinationProvider),
+          ref.read(journeyProvider),
+        );
       }
     });
 
@@ -242,7 +286,11 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           previous?.activeDestination != next.activeDestination ||
           previous?.items != next.items ||
           previous?.selectedPlaceId != next.selectedPlaceId) {
-        _syncMapOverlays(ref.read(exploreProvider), next);
+        _syncMapOverlays(
+          ref.read(exploreProvider),
+          next,
+          ref.read(journeyProvider),
+        );
         if (previous?.routePlan != next.routePlan &&
             next.routePlan != null &&
             next.routePlan!.geometryPoints.isNotEmpty) {
@@ -251,6 +299,18 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
               .geometryPoints[next.routePlan!.geometryPoints.length ~/ 2];
           _centerOnLatLng(mid.latitude, mid.longitude, zoom: 11.0);
         }
+      }
+    });
+
+    // Keep MapLibre journey polyline & intermediate stop pins synced.
+    ref.listen<JourneyControllerState>(journeyProvider, (previous, next) {
+      if (previous?.routePlan != next.routePlan ||
+          previous?.journey != next.journey) {
+        _syncMapOverlays(
+          ref.read(exploreProvider),
+          ref.read(destinationProvider),
+          next,
+        );
       }
     });
 
@@ -284,6 +344,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
               _syncMapOverlays(
                 ref.read(exploreProvider),
                 ref.read(destinationProvider),
+                ref.read(journeyProvider),
               );
             },
           );
@@ -333,21 +394,52 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                   ),
                   const SizedBox(height: 8),
                   if (locState.status == LocationStatus.ready) ...[
-                    DestinationSearchBar(
-                      destinationState: destState,
-                      onQueryChanged: (query) =>
-                          destNotifier.onSearchQueryChanged(
-                            query,
-                            biasLocation: locState.location,
-                          ),
-                      onSelectCandidate: (candidate) {
-                        final loc = locState.location;
-                        if (loc == null) return;
-                        final prefs = ref.read(preferencesProvider).preferences;
-                        destNotifier.setDestination(candidate, loc, prefs);
-                      },
-                      onRequestClearDestination: _confirmClearDestination,
-                    ),
+                    if (journeyState.isActive)
+                      JourneyGuidanceBanner(
+                        journeyState: journeyState,
+                        onCompleteStop: (stopId) {
+                          final loc = locState.location;
+                          if (loc != null) {
+                            journeyNotifier.completeStop(stopId, loc);
+                          }
+                        },
+                        onSkipStop: (stopId) {
+                          final loc = locState.location;
+                          if (loc != null) {
+                            journeyNotifier.skipStop(stopId, loc);
+                          }
+                        },
+                        onOpenInGoogleMaps: () {
+                          journeyNotifier.openActiveLegInGoogleMaps();
+                        },
+                        onRequestClearDestination: _confirmClearDestination,
+                      )
+                    else
+                      DestinationSearchBar(
+                        destinationState: destState,
+                        onQueryChanged: (query) =>
+                            destNotifier.onSearchQueryChanged(
+                              query,
+                              biasLocation: locState.location,
+                            ),
+                        onSelectCandidate: (candidate) {
+                          final loc = locState.location;
+                          if (loc == null) return;
+                          final prefs = ref
+                              .read(preferencesProvider)
+                              .preferences;
+                          destNotifier.setDestination(candidate, loc, prefs);
+                          journeyNotifier.startJourney(
+                            origin: loc,
+                            destination: JourneyDestination(
+                              placeId: candidate.placeId,
+                              name: candidate.name,
+                              location: candidate.location,
+                            ),
+                          );
+                        },
+                        onRequestClearDestination: _confirmClearDestination,
+                      ),
                     const SizedBox(height: 8),
                   ],
                   LocationRecoveryCard(
