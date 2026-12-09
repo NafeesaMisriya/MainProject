@@ -30,15 +30,16 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=True,
+        render_as_batch=url.startswith("sqlite"),
     )
     with context.begin_transaction():
         context.run_migrations()
 
 
 def run_migrations_online() -> None:
+    url = _get_url()
     section = config.get_section(config.config_ini_section, {})
-    section["sqlalchemy.url"] = _get_url()
+    section["sqlalchemy.url"] = url
     connectable = engine_from_config(
         section,
         prefix="sqlalchemy.",
@@ -48,7 +49,7 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
-            render_as_batch=True,
+            render_as_batch=url.startswith("sqlite"),
         )
         with context.begin_transaction():
             context.run_migrations()

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from app.core.config import Settings
 from app.core.database import create_engine_and_sessionmaker
 from app.models import Journey, JourneyStop, User, UserPreference
 from sqlalchemy import inspect, select
@@ -87,4 +88,46 @@ async def test_alembic_upgrade_creates_tables_and_cascades_deletes(
             assert remaining_stops == []
     finally:
         await engine.dispose()
+
+
+def test_postgres_database_url_normalization_and_alembic_postgres_ddl(
+    capsys,
+) -> None:
+    """Confirm Neon/PostgreSQL URLs normalize to psycopg v3 and Alembic compiles valid Postgres DDL."""
+    neon_pg = Settings(
+        database_url="postgresql://u:p@ep-demo.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+    assert neon_pg.async_database_url.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in neon_pg.async_database_url
+    assert neon_pg.sync_database_url == neon_pg.async_database_url
+
+    legacy_pg = Settings(database_url="postgres://u:p@ep-demo.neon.tech/neondb?sslmode=require")
+    assert legacy_pg.async_database_url.startswith("postgresql+psycopg://")
+    assert legacy_pg.sync_database_url.startswith("postgresql+psycopg://")
+
+    local_sqlite = Settings(database_url="sqlite+aiosqlite:///./routewise.db")
+    assert local_sqlite.async_database_url == "sqlite+aiosqlite:///./routewise.db"
+    assert local_sqlite.sync_database_url == "sqlite:///./routewise.db"
+
+    # Compile full Alembic migration to PostgreSQL SQL (offline mode) to verify dialect compatibility.
+    alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
+    alembic_cfg.set_main_option("sqlalchemy.url", neon_pg.sync_database_url)
+    command.upgrade(alembic_cfg, "head", sql=True)
+    ddl = capsys.readouterr().out
+
+    for table in (
+        "CREATE TABLE users",
+        "CREATE TABLE user_preferences",
+        "CREATE TABLE consent_records",
+        "CREATE TABLE saved_places",
+        "CREATE TABLE recommendation_feedback",
+        "CREATE TABLE recommendation_impressions",
+        "CREATE TABLE journeys",
+        "CREATE TABLE journey_stops",
+        "CREATE TABLE usage_counters",
+    ):
+        assert table in ddl
+    assert "TIMESTAMP WITH TIME ZONE" in ddl
+    assert "ON DELETE CASCADE" in ddl
 

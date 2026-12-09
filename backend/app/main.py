@@ -26,7 +26,9 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     settings = settings_override or get_settings()
     configure_logging(settings.log_level)
 
-    engine, session_factory = create_engine_and_sessionmaker(settings.database_url)
+    engine, session_factory = create_engine_and_sessionmaker(
+        settings.async_database_url
+    )
     cache = TTLCache(
         ttl_seconds=settings.cache_ttl_seconds,
         max_entries=settings.cache_max_entries,

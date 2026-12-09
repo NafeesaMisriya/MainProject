@@ -27,9 +27,15 @@ def _enable_sqlite_foreign_keys(engine: AsyncEngine) -> None:
 def create_engine_and_sessionmaker(
     database_url: str,
 ) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
-    """Build an AsyncEngine and async_sessionmaker for the configured database URL."""
-    engine = create_async_engine(database_url, echo=False, future=True)
-    if database_url.startswith("sqlite"):
+    """Build an AsyncEngine and async_sessionmaker for SQLite or PostgreSQL."""
+    is_sqlite = database_url.startswith("sqlite")
+    engine_kwargs: dict[str, object] = {"echo": False, "future": True}
+    if not is_sqlite:
+        # Neon PostgreSQL serverless connections can drop after idle scale-to-zero.
+        engine_kwargs["pool_pre_ping"] = True
+        engine_kwargs["pool_recycle"] = 300
+    engine = create_async_engine(database_url, **engine_kwargs)
+    if is_sqlite:
         _enable_sqlite_foreign_keys(engine)
     session_factory = async_sessionmaker(
         bind=engine,

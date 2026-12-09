@@ -20,6 +20,80 @@ void main() {
         expect(config.requestTimeout.inSeconds, 10);
       },
     );
+
+    test('accepts valid HTTPS API URL in production/release and strips trailing slash', () {
+      final config = AppConfig.fromValues(
+        rawBaseUrl: 'https://api.routewise.example.com/',
+        environment: 'production',
+        isReleaseBuild: true,
+        quotaOverride: true,
+      );
+      expect(config.apiBaseUrl, 'https://api.routewise.example.com');
+      expect(config.isDevelopment, isFalse);
+      expect(config.debugQuotaOverride, isFalse);
+    });
+
+    test('rejects localhost, emulator addresses, and cleartext HTTP in production/release builds', () {
+      for (final badUrl in const [
+        'http://10.0.2.2:8000',
+        'https://10.0.2.2:8000',
+        'https://localhost:8000',
+        'https://127.0.0.1:8000',
+        'https://0.0.0.0:8000',
+        'http://api.routewise.example.com',
+        '',
+      ]) {
+        expect(
+          () => AppConfig.fromValues(
+            rawBaseUrl: badUrl,
+            environment: 'production',
+            isReleaseBuild: true,
+          ),
+          throwsStateError,
+          reason: 'Expected $badUrl to be rejected in production builds',
+        );
+      }
+    });
+
+    test(
+      'accepts valid HTTPS API URL in production/release and strips trailing slash',
+      () {
+        final config = AppConfig.fromValues(
+          rawBaseUrl: 'https://api.routewise.example.com/',
+          environment: 'production',
+          isReleaseBuild: true,
+          quotaOverride: true,
+        );
+        expect(config.apiBaseUrl, 'https://api.routewise.example.com');
+        expect(config.isDevelopment, isFalse);
+        expect(config.debugQuotaOverride, isFalse);
+      },
+    );
+
+    test(
+      'rejects localhost, emulator addresses, and cleartext HTTP in production/release builds',
+      () {
+        for (final badUrl in const [
+          'http://10.0.2.2:8000',
+          'https://10.0.2.2:8000',
+          'https://localhost:8000',
+          'https://127.0.0.1:8000',
+          'https://0.0.0.0:8000',
+          'http://api.routewise.example.com',
+          '',
+        ]) {
+          expect(
+            () => AppConfig.fromValues(
+              rawBaseUrl: badUrl,
+              environment: 'production',
+              isReleaseBuild: true,
+            ),
+            throwsStateError,
+            reason: 'Expected $badUrl to be rejected in production builds',
+          );
+        }
+      },
+    );
   });
 
   group('AppLogger.redact', () {

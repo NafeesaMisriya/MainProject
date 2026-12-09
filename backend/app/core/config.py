@@ -75,9 +75,28 @@ class Settings(BaseSettings):
         return self.is_dev and self.debug and self.allow_debug_quota_override
 
     @property
+    def async_database_url(self) -> str:
+        """Normalize DATABASE_URL for async SQLAlchemy 2 (SQLite or Neon PostgreSQL)."""
+        url = self.database_url.strip()
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg://" + url[len("postgres://") :]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg://" + url[len("postgresql://") :]
+        return url
+
+    @property
     def sync_database_url(self) -> str:
-        """Convert async SQLite URL to synchronous URL for Alembic."""
-        return self.database_url.replace("sqlite+aiosqlite://", "sqlite://")
+        """Normalize DATABASE_URL for synchronous Alembic migrations."""
+        url = self.database_url.strip()
+        if url.startswith("sqlite+aiosqlite://"):
+            return url.replace("sqlite+aiosqlite://", "sqlite://", 1)
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg://" + url[len("postgres://") :]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg://" + url[len("postgresql://") :]
+        if url.startswith("postgresql+asyncpg://"):
+            return "postgresql+psycopg://" + url[len("postgresql+asyncpg://") :]
+        return url
 
     @property
     def cors_origins_list(self) -> list[str]:
