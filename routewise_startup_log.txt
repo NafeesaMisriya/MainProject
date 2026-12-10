@@ -1,0 +1,280 @@
+﻿
+12-10 13:11:30.329  2037  2037 I OppoPhoneWindowManager: KeyLockModeReceiver KeyLockMode: 0 ProcessName: com.routewise.routewise
+12-10 13:11:30.370  2037  6950 D ColorAppListInterceptManager: shouldFilterTask::packageName = com.routewise.routewise
+12-10 13:11:30.374  2037  6954 D ColorAppListInterceptManager: shouldFilterTask::packageName = com.routewise.routewise
+12-10 13:11:30.458  2037  6950 E ORMS_Platform : OplusResourceManagerPlatformUtils: readFile function 
+exception:/sys/devices/platform/soc/5900000.qcom,kgsl-3d0/kgsl/kgsl-3d0/freq_table_mhz: open failed: EACCES (Permission denied)
+12-10 13:11:30.487  2037  6950 E ORMS_Platform : OplusResourceManagerPlatformUtils: readFile function 
+exception:/sys/devices/platform/soc/5900000.qcom,kgsl-3d0/kgsl/kgsl-3d0/freq_table_mhz: open failed: EACCES (Permission denied)
+12-10 13:11:31.058 27009 27009 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-10 13:11:31.076 27009 27009 I AndroidRuntime: Using default boot image
+12-10 13:11:31.076 27009 27009 I AndroidRuntime: Leaving lock profiling enabled
+12-10 13:11:31.539 27009 27009 D AndroidRuntime: Calling main entry com.android.commands.monkey.Monkey
+12-10 13:11:31.541 27009 27009 W Monkey  : args: [-p, com.routewise.routewise, 1]
+12-10 13:11:31.541 27009 27009 W Monkey  :  arg: "com.routewise.routewise"
+12-10 13:11:31.542 27009 27009 W Monkey  : data="com.routewise.routewise"
+12-10 13:11:31.639  2037  3296 I ActivityTaskManager: START u0 {act=android.intent.action.MAIN 
+cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=com.routewise.routewise/.MainActivity mCallingUid=2000} from uid 2000 
+and from pid 27009
+12-10 13:11:31.652  2037  3296 D ColorZoomWindowRUSConfigManager: isSupportZoomModeWithPolicyLocked: target = 
+com.routewise.routewise/.MainActivity
+12-10 13:11:31.652  2037  3296 D ColorZoomWindowRUSConfigManager: targetPkg = com.routewise.routewise
+12-10 13:11:31.671  2037  3296 I ColorHansManager : ColorHansManager : resume pkg: com.routewise.routewise, uid:10359, prev pkg: 
+com.oppo.launcher, prev uid: 10108
+12-10 13:11:31.685  2037  2464 D WindowManager: Add to mViews: DecorView@8681a0d[routewise],pkg= com.routewise.routewise
+12-10 13:11:31.688  2037  2464 D OppoDisplayPolicy: com.routewise.routewise, no change cutoutMode: 0
+12-10 13:11:31.703 27009 27009 I AndroidRuntime: VM exiting with result code 0.
+12-10 13:11:31.711  2037  2464 D OppoDisplayPolicy: com.routewise.routewise, no change cutoutMode: 0
+12-10 13:11:31.716  2037  2531 I ActivityManager: Start proc 27047:com.routewise.routewise/u0a359 for pre-top-activity 
+{com.routewise.routewise/com.routewise.routewise.MainActivity}
+12-10 13:11:31.720  2037  2464 V OplusZoomWindowDecorViewHelper: setLastReportedMergedConfiguration mZoomDisplayHeight: 2400 
+getDecorView.DecorView@8681a0d[routewise]
+12-10 13:11:31.742  1119  1188 D DispPerfService: onframeavailable pid=2037, slot=0, seq=280306, name=system_server:Splash Screen 
+com.routewise.routewise#0
+12-10 13:11:31.761 27047 27047 E RefClass: java.lang.reflect.InvocationTargetException
+12-10 13:11:31.776  2037  4009 D ColorAppListInterceptManager: shouldFilterTask::packageName = com.routewise.routewise
+12-10 13:11:31.790  2037  4277 I ColorAppSwitchManagerService: appswitch hasProcess ActivityRecord{f912a87 u0 
+com.routewise.routewise/.MainActivity t4519}
+12-10 13:11:31.791  2037  4277 I InputDispatcher: setFocusedApplication displayId=0 ActivityRecord{f912a87 u0 
+com.routewise.routewise/.MainActivity t4519}
+12-10 13:11:31.791  2037  4081 V DCSEX-AppSwitchManager: OnAppSwitchObserver: onAppExit , info = OplusAppExitInfo = {  targetName 
+= com.oppo.launcher hasResumingActivity = true resumingPackageName = com.routewise.routewise resumingActivityName = 
+com.routewise.routewise.MainActivity resumingWindowMode = 1 isResumingMultiApp = false isResumingFirstStart = true extension = 
+Bundle[{taskId=4519, uid=10359}]}
+12-10 13:11:31.791  2037 10613 D DCSEX-AppLaunchEventRecorder: onAppSwitch from = com.oppo.launcher to = com.routewise.routewise
+12-10 13:11:31.792  2037  4081 I ColorResourcePreloadManager: resume pkg: com.routewise.routewise, uid:10359, prev pkg: 
+com.oppo.launcher, prev uid: 10108
+12-10 13:11:31.793  2037  4081 V DCSEX-AppSwitchManager: OnAppSwitchObserver: onAppEnter , info = OplusAppEnterInfo = {  
+windowMode = 1 targetName = com.routewise.routewise multiApp = false firstStart = true launchedFromPackage = com.android.shell 
+intent = Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 
+cmp=com.routewise.routewise/.MainActivity mCallingUid=2000 } extension = Bundle[{taskId=4519, uid=10359}]}
+12-10 13:11:31.793 13311 24407 W OppoGuardElf: ThermalControlUtils: mForegroundPkg=com.routewise.routewise
+12-10 13:11:31.790  2037  4277 I ColorAppSwitchManagerService: appswitch hasProcess ActivityRecord{f912a87 u0 
+com.routewise.routewise/.MainActivity t4519}
+12-10 13:11:31.813  2037  3296 E OppoThermalStats: Error getting package info: com.routewise.routewise
+12-10 13:11:31.822  2037  2463 D OplusKeepAliveManager: TOP_APP is ProcessRecord{6ce72d6 27047:com.routewise.routewise/u0a359} 
+uid is 10359
+12-10 13:11:31.842  5081 13043 E oiface  : packageSwitch pkg com.routewise.routewise, enter
+12-10 13:11:31.842  5081 13043 E oiface  : current package is com.routewise.routewise and pid is 27047
+12-10 13:11:31.843 27047 27047 E Perf    :  perftest packageName : com.routewise.routewise App is allowed to use Hide APIs  
+12-10 13:11:31.857  2037  6950 E ORMS_Platform : OplusResourceManagerPlatformUtils: readFile function 
+exception:/sys/devices/platform/soc/5900000.qcom,kgsl-3d0/kgsl/kgsl-3d0/freq_table_mhz: open failed: EACCES (Permission denied)
+12-10 13:11:31.869  5081  5095 D oiface  : forground package is com.routewise.routewise
+12-10 13:11:32.017 27047 27074 D vulkan  : searching for layers in 
+'/data/app/~~bDQw5oB8szvcDBwY9YghMg==/com.routewise.routewise-TmUf761qfGkuER5pMAKx8w==/lib/arm64'
+12-10 13:11:32.018 27047 27074 D vulkan  : searching for layers in 
+'/data/app/~~bDQw5oB8szvcDBwY9YghMg==/com.routewise.routewise-TmUf761qfGkuER5pMAKx8w==/base.apk!/lib/arm64-v8a'
+12-10 13:11:32.069 27047 27074 I chatty  : uid=10359(com.routewise.routewise) 1.raster identical 131 lines
+12-10 13:11:32.070 27047 27074 I flutter : [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using 
+the Impeller rendering backend (OpenGLES).
+12-10 13:11:31.893  2037  6950 E ORMS_Platform : OplusResourceManagerPlatformUtils: readFile function 
+exception:/sys/devices/platform/soc/5900000.qcom,kgsl-3d0/kgsl/kgsl-3d0/freq_table_mhz: open failed: EACCES (Permission denied)
+12-10 13:11:32.078 27047 27075 I chatty  : uid=10359(com.routewise.routewise) 1.io identical 60 lines
+12-10 13:11:32.080  2037  2464 V ColorZoomWindowManagerService: onAnimationFinished:  r = ActivityRecord{f912a87 u0 
+com.routewise.routewise/.MainActivity t4519}
+12-10 13:11:32.081  2037  2464 I ColorAppSwitchManagerService:  handleAppVisible , r = ActivityRecord{f912a87 u0 
+com.routewise.routewise/.MainActivity t4519}
+12-10 13:11:32.080 27047 27075 I chatty  : uid=10359(com.routewise.routewise) 1.io identical 8 lines
+12-10 13:11:32.136 27047 27047 D WindowManager: Add to mViews: DecorView@39cb57f[MainActivity],pkg= com.routewise.routewise
+12-10 13:11:32.146  2037  3296 D OppoDisplayPolicy: com.routewise.routewise, no change cutoutMode: 0
+12-10 13:11:32.481 27047 27047 I flutter : Bad state: Production/release builds require an HTTPS --dart-define=API_BASE_URL (got 
+"http://10.0.2.2:8000").
+12-10 13:11:32.500 27047 27047 I flutter : #1      _ProviderStateSubscription.read 
+(package:riverpod/src/framework/provider_base.dart:181:0)
+12-10 13:11:32.501 27047 27047 I flutter : #2      ConsumerStatefulElement.watch 
+(package:flutter_riverpod/src/consumer.dart:568:0)
+12-10 13:11:32.501 27047 27047 I flutter : #3      RouteWiseApp.build (package:routewise/app/app.dart:17:0)
+12-10 13:11:32.501 27047 27047 I flutter : #4      _ConsumerState.build (package:flutter_riverpod/src/consumer.dart:476:0)
+12-10 13:11:32.501 27047 27047 I flutter : #5      StatefulElement.build (package:flutter/src/widgets/framework.dart:5949:0)
+12-10 13:11:32.501 27047 27047 I flutter : #6      ConsumerStatefulElement.build 
+(package:flutter_riverpod/src/consumer.dart:539:0)
+12-10 13:11:32.501 27047 27047 I flutter : #7      ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5835:0)
+12-10 13:11:32.501 27047 27047 I flutter : #8      StatefulElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:6000:0)
+12-10 13:11:32.501 27047 27047 I flutter : #9      Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #10     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #11     StatefulElement._firstBuild (package:flutter/src/widgets/framework.dart:5991:0)
+12-10 13:11:32.501 27047 27047 I flutter : #12     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #13     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #14     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #15     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #16     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #17     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #18     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #19     _UncontrolledProviderScopeElement.mount 
+(package:flutter_riverpod/src/framework.dart:315:0)
+12-10 13:11:32.501 27047 27047 I flutter : #20     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #21     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #22     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #23     StatefulElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:6000:0)
+12-10 13:11:32.501 27047 27047 I flutter : #24     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #25     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #26     StatefulElement._firstBuild (package:flutter/src/widgets/framework.dart:5991:0)
+12-10 13:11:32.501 27047 27047 I flutter : #27     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #28     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #29     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #30     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #31     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #32     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #33     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #34     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #35     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #36     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #37     StatefulElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:6000:0)
+12-10 13:11:32.501 27047 27047 I flutter : #38     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #39     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #40     StatefulElement._firstBuild (package:flutter/src/widgets/framework.dart:5991:0)
+12-10 13:11:32.501 27047 27047 I flutter : #41     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #42     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #43     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #44     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #45     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #46     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #47     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #48     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #49     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #50     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #51     StatefulElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:6000:0)
+12-10 13:11:32.501 27047 27047 I flutter : #52     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #53     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #54     StatefulElement._firstBuild (package:flutter/src/widgets/framework.dart:5991:0)
+12-10 13:11:32.501 27047 27047 I flutter : #55     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #56     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #57     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #58     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #59     StatefulElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:6000:0)
+12-10 13:11:32.501 27047 27047 I flutter : #60     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #61     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #62     StatefulElement._firstBuild (package:flutter/src/widgets/framework.dart:5991:0)
+12-10 13:11:32.501 27047 27047 I flutter : #63     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #64     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #65     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #66     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #67     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #68     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #69     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #70     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #71     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #72     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #73     StatefulElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:6000:0)
+12-10 13:11:32.501 27047 27047 I flutter : #74     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #75     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #76     StatefulElement._firstBuild (package:flutter/src/widgets/framework.dart:5991:0)
+12-10 13:11:32.501 27047 27047 I flutter : #77     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #78     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #79     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #80     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #81     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #82     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #83     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #84     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #85     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #86     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #87     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #88     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #89     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #90     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #91     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #92     _RawViewElement._updateChild (package:flutter/src/widgets/view.dart:488:0)
+12-10 13:11:32.501 27047 27047 I flutter : #93     _RawViewElement.mount (package:flutter/src/widgets/view.dart:511:0)
+12-10 13:11:32.501 27047 27047 I flutter : #94     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.501 27047 27047 I flutter : #95     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:0)
+12-10 13:11:32.501 27047 27047 I flutter : #96     ComponentElement.performRebuild 
+(package:flutter/src/widgets/framework.dart:5859:0)
+12-10 13:11:32.501 27047 27047 I flutter : #97     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:0)
+12-10 13:11:32.501 27047 27047 I flutter : #98     ComponentElement._firstBuild 
+(package:flutter/src/widgets/framework.dart:5817:0)
+12-10 13:11:32.501 27047 27047 I flutter : #99     ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:0)
+12-10 13:11:32.501 27047 27047 I flutter : #100    Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:0)
+12-10 13:11:32.512  2037  3296 D OppoDisplayPolicy: com.routewise.routewise, no change cutoutMode: 0
+12-10 13:11:32.518  2037  3296 V WindowManager: Changing focus from null to Window{44ab641 u0 
+com.routewise.routewise/com.routewise.routewise.MainActivity},diplayid=0
+12-10 13:11:32.539 27047 27069 I chatty  : uid=10359(com.routewise.routewise) RenderThread identical 66 lines
+12-10 13:11:32.556 27047 27047 D FlutterGeolocator: Creating service.
+12-10 13:11:32.557 27047 27047 D FlutterGeolocator: Binding to location service.
+12-10 13:11:32.567 27047 27047 D FlutterGeolocator: Flutter engine connected. Connected engine count 1
+12-10 13:11:32.570  1119  1188 D DispPerfService: onframeavailable pid=27047, slot=0, seq=280316, 
+name=com.routewise.routewise:SurfaceView - com.routewise.routewise/com.routewise.routewise.MainActivity#0
+12-10 13:11:32.584  1119  1188 D DispPerfService: onframeavailable pid=27047, slot=0, seq=280312, 
+name=com.routewise.routewise:com.routewise.routewise/com.routewise.routewise.MainActivity#0
+12-10 13:11:32.607  2037  2524 D ArtManagerInternalImpl: 
+/data/misc/iorapd/com.routewise.routewise/1/com.routewise.routewise.MainActivity/compiled_traces/compiled_trace.pb doesn't exist
+12-10 13:11:32.611  2037  6971 I InputDispatcher: Focus entered window: Window{44ab641 u0 
+com.routewise.routewise/com.routewise.routewise.MainActivity} in display 0
+12-10 13:11:32.614  2037  2524 I ActivityTaskManager: Displayed com.routewise.routewise/.MainActivity: +951ms
+12-10 13:11:32.618  2037  2524 I ActivityTaskManager: Fully drawn com.routewise.routewise/.MainActivity: +951ms
+12-10 13:11:32.620  2037  6927 D InputMethodManagerService: isSecurity: attribute.packageName=com.routewise.routewise
+12-10 13:11:32.822  1119  1119 D OppoExLayer: ~Layer() sequence=280318, name=Surface(name=173f6e6 Splash Screen 
+com.routewise.routewise)/@0xafbb622 - animation-leash#0@0xb4000072381a2000
+12-10 13:11:32.822  1119  1119 D OppoExLayer: ~Layer() sequence=280305, name=173f6e6 Splash Screen 
+com.routewise.routewise#0@0xb4000072381f1000
+12-10 13:11:32.824  1119  1119 D OppoExLayer: ~Layer() sequence=280306, name=Splash Screen 
+com.routewise.routewise#0@0xb40000725726c000
+12-10 13:11:33.828  7087  7956 D VersionUtils: Get OsVersion Exception : java.lang.NoSuchFieldException: OplusOS_11_3
+12-10 13:11:33.845  2037  4277 D ColorAppListInterceptManager: shouldFilterTask::packageName = com.routewise.routewise
+12-10 13:11:33.844  7087  7956 D VersionUtils: Get OsVersion Exception : java.lang.NoSuchFieldException: OplusOS_11_3
+12-10 13:11:33.913  7087  7956 D VersionUtils: Get OsVersion Exception : java.lang.NoSuchFieldException: OplusOS_11_3
+12-10 13:11:33.915  7087  7956 D VersionUtils: Get OsVersion Exception : java.lang.NoSuchFieldException: OplusOS_11_3
+12-10 13:11:35.144 27091 27091 E RefClass: java.lang.reflect.InvocationTargetException
+12-10 13:11:35.818 27091 27118 I Finsky  : [260061] SettingNotFoundException for download_manager_max_bytes_over_mobile
+12-10 13:11:35.819 27091 27118 I Finsky  : [260061] SettingNotFoundException for 
+download_manager_recommended_max_bytes_over_mobile
+12-10 13:11:35.833  1119  1119 D OppoExSurfaceFlinger: hecate traverse disp:280316,SurfaceView - 
+com.routewise.routewise/com.routewise.routewise.MainActivity#0,2
+12-10 13:11:35.833  1119  1119 D OppoExSurfaceFlinger: hecate traverse 
+disp:280312,com.routewise.routewise/com.routewise.routewise.MainActivity#0,1
+12-10 13:11:35.833  1119  1119 D OppoExSurfaceFlinger: hecate traverse disp:280316,SurfaceView - 
+com.routewise.routewise/com.routewise.routewise.MainActivity#0,2
+12-10 13:11:35.834  1119  1119 D OppoExSurfaceFlinger: hecate traverse 
+disp:280312,com.routewise.routewise/com.routewise.routewise.MainActivity#0,1
+12-10 13:11:35.929 27175 27175 E RefClass: java.lang.reflect.InvocationTargetException
+12-10 13:11:36.290  2037  2468 V OppoBaseWatchdog: @WatchDog_ error e: java.io.FileNotFoundException: /d/wakeup_sources: open 
+failed: ENOENT (No such file or directory)
+12-10 13:11:36.431 27175 27223 I Finsky:background: [260073] SettingNotFoundException for download_manager_max_bytes_over_mobile
+12-10 13:11:36.433 27175 27223 I Finsky:background: [260073] SettingNotFoundException for 
+download_manager_recommended_max_bytes_over_mobile
+12-10 13:11:36.567  3929  4813 E DatabaseUtils: Writing exception to parcel
+12-10 13:11:36.567  3929  4813 E DatabaseUtils: java.lang.SecurityException: No permission to access APN settings
+12-10 13:11:36.569 27091 27130 E RequestContextBuilder: java.lang.SecurityException: No permission to access APN settings
+12-10 13:11:36.569 27091 27130 E RequestContextBuilder: 	at android.os.Parcel.createExceptionOrNull(Parcel.java:2390)
+12-10 13:11:36.569 27091 27130 E RequestContextBuilder: 	at android.os.Parcel.createException(Parcel.java:2374)
+12-10 13:11:36.569 27091 27130 E RequestContextBuilder: 	at android.os.Parcel.readException(Parcel.java:2357)
+12-10 13:11:36.569 27091 27130 E RequestContextBuilder: 	at 
+android.database.DatabaseUtils.readExceptionFromParcel(DatabaseUtils.java:190)
+12-10 13:11:36.569 27091 27130 E RequestContextBuilder: 	at 
+android.database.DatabaseUtils.readExceptionFromParcel(DatabaseUtils.java:142)
+12-10 13:11:38.026 27047 27274 D ProfileInstaller: Skipping profile installation for com.routewise.routewise
+12-10 13:11:46.590 27091 27296 I Finsky  : [260133] Skipped download state update for download 3513 on initialize. 
+java.util.concurrent.ExecutionException: com.google.android.finsky.assetmoduleserviceutils.AssetModuleException: Session not 
+found.
+
+
