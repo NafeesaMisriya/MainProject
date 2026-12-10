@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:routewise/core/voice/voice_services.dart';
+import 'package:routewise/data/models/journey_models.dart';
 import 'package:routewise/data/models/recommendation.dart';
+import 'package:routewise/data/models/route_models.dart';
+import 'package:routewise/data/repositories/destination_repository.dart';
 import 'package:routewise/features/destination/providers/destination_provider.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
 import 'package:routewise/features/journey/providers/journey_provider.dart';
@@ -32,6 +37,7 @@ class VoiceState {
     this.isSpeaking = false,
     this.isMuted = false,
     this.isSessionOpen = false,
+    this.continuousHandsFree = true,
     this.inputStatus = VoiceInputStatus.idle,
     this.liveTranscript = '',
     this.lastAssistantReply = '',
@@ -46,6 +52,7 @@ class VoiceState {
   final bool isSpeaking;
   final bool isMuted;
   final bool isSessionOpen;
+  final bool continuousHandsFree;
   final VoiceInputStatus inputStatus;
   final String liveTranscript;
   final String lastAssistantReply;
@@ -66,6 +73,7 @@ class VoiceState {
     bool? isSpeaking,
     bool? isMuted,
     bool? isSessionOpen,
+    bool? continuousHandsFree,
     VoiceInputStatus? inputStatus,
     String? liveTranscript,
     String? lastAssistantReply,
@@ -83,6 +91,7 @@ class VoiceState {
       isSpeaking: isSpeaking ?? this.isSpeaking,
       isMuted: isMuted ?? this.isMuted,
       isSessionOpen: isSessionOpen ?? this.isSessionOpen,
+      continuousHandsFree: continuousHandsFree ?? this.continuousHandsFree,
       inputStatus: inputStatus ?? this.inputStatus,
       liveTranscript: liveTranscript ?? this.liveTranscript,
       lastAssistantReply: lastAssistantReply ?? this.lastAssistantReply,
@@ -110,6 +119,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     this.parser = const VoiceIntentParser(),
     DateTime Function()? clock,
     this.contextTtl = const Duration(seconds: 120),
+    this.autoResumeDelay = const Duration(milliseconds: 250),
   }) : _clock = clock ?? DateTime.now,
        super(const VoiceState()) {
     _engine.setCallbacks(
@@ -203,6 +213,25 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       onTtsStateChanged: (speaking) {
         if (!mounted) return;
         state = state.copyWith(isSpeaking: speaking);
+        if (!speaking && _shouldAutoResumeListeningAfterReply) {
+          _shouldAutoResumeListeningAfterReply = false;
+          if (state.isSessionOpen &&
+              !state.isMuted &&
+              !state.isMicActive &&
+              (state.pendingAction != null || state.continuousHandsFree)) {
+            _autoResumeTimer?.cancel();
+            _autoResumeTimer = Timer(autoResumeDelay, () {
+              if (!mounted ||
+                  !state.isSessionOpen ||
+                  state.isMuted ||
+                  state.isSpeaking ||
+                  state.isMicActive) {
+                return;
+              }
+              startListeningSession();
+            });
+          }
+        }
       },
     );
   }
@@ -212,6 +241,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   final VoiceIntentParser parser;
   final DateTime Function() _clock;
   final Duration contextTtl;
+  final Duration autoResumeDelay;
   final Set<String> _announcedPlaceIds = <String>{};
   final Set<String> _spokenTurnBuckets = <String>{};
   DateTime? _lastAutoAnnouncementAt;
@@ -220,8 +250,24 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   bool _isStartingListening = false;
   bool _finalSubmittedForCurrentTurn = false;
   bool _isProcessingUtterance = false;
+  bool _shouldAutoResumeListeningAfterReply = false;
+  Timer? _autoResumeTimer;
   String? _lastSubmittedNormalized;
   DateTime? _lastSubmittedAt;
+
+  void setHandsFree(bool enabled) {
+    if (!enabled) {
+      _shouldAutoResumeListeningAfterReply = false;
+      _autoResumeTimer?.cancel();
+    }
+    state = state.copyWith(continuousHandsFree: enabled);
+  }
+
+  @override
+  void dispose() {
+    _autoResumeTimer?.cancel();
+    super.dispose();
+  }
 
   Duration _autoAnnouncementCooldown(String alertFrequency) {
     switch (alertFrequency.toLowerCase()) {
@@ -425,6 +471,8 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   /// Called when the voice-input sheet closes to release microphone resources.
   Future<void> endVoiceInputSession() async {
     _sessionToken += 1;
+    _shouldAutoResumeListeningAfterReply = false;
+    _autoResumeTimer?.cancel();
     if (!mounted) {
       _isStartingListening = false;
       await _engine.stopListening();
@@ -497,6 +545,8 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   /// Manual stop/cancel control that immediately releases the microphone.
   Future<void> cancelListening() async {
     _sessionToken += 1;
+    _shouldAutoResumeListeningAfterReply = false;
+    _autoResumeTimer?.cancel();
     _isStartingListening = false;
     await _engine.stopListening();
     if (!mounted) return;
@@ -535,6 +585,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     String? mentionedPlaceId,
     PendingClarificationAction? pendingAction,
     bool clearPending = true,
+    bool allowAutoResume = true,
   }) async {
     state = state.copyWith(
       lastAssistantReply: message,
@@ -555,11 +606,18 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         if (!mounted) return;
         state = state.copyWith(isListening: false);
       }
+      _shouldAutoResumeListeningAfterReply =
+          allowAutoResume &&
+          state.isSessionOpen &&
+          (pendingAction != null || state.continuousHandsFree);
       state = state.copyWith(isSpeaking: true);
       final ok = await _engine.speak(message);
       if (!ok && mounted) {
+        _shouldAutoResumeListeningAfterReply = false;
         state = state.copyWith(isSpeaking: false);
       }
+    } else {
+      _shouldAutoResumeListeningAfterReply = false;
     }
   }
 
@@ -935,6 +993,236 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
             journeyState.journey!.originalDestination.name;
         await _reply(
           'Marked ${activeStop.name} done. Continuing to $nextName.',
+        );
+        return;
+
+      case VoiceIntentType.navigateToDestination:
+        final loc = _ref.read(locationProvider).location;
+        final query = parsed.destinationQuery?.trim() ?? '';
+        if (loc == null) {
+          await _reply('Location is unavailable right now.');
+          return;
+        }
+        if (query.length < 2) {
+          await _reply('Where would you like to go?');
+          return;
+        }
+        if (journeyState.isActive) {
+          final origName = journeyState.journey!.originalDestination.name;
+          await _reply(
+            'You are currently navigating to $origName. Say "stop navigation" first if you want to change destination, or ask to add a stop.',
+          );
+          return;
+        }
+        try {
+          final destRepo = _ref.read(destinationRepositoryProvider);
+          final candidates = await destRepo.searchDestinations(
+            query,
+            biasLat: loc.latitude,
+            biasLng: loc.longitude,
+          );
+          if (candidates.isEmpty) {
+            await _reply('I could not find "$query". Try another place name.');
+            return;
+          }
+          final topDest = candidates.first;
+          final prefs = _ref.read(preferencesProvider).preferences;
+          await destNotifier.setDestination(topDest, loc, prefs);
+          final updatedDest = _ref.read(destinationProvider);
+          final route = updatedDest.routePlan;
+          if (route != null) {
+            final altNote = updatedDest.alternatives.length > 1
+                ? ' ${updatedDest.alternatives.length} routes available.'
+                : '';
+            await _reply(
+              'Route preview ready to ${topDest.name}: ${route.formattedDistance}, ${route.formattedDuration}.$altNote Say "start navigation" when you are ready.',
+            );
+          } else {
+            await _reply(
+              'Selected ${topDest.name}, but the route is currently unavailable.',
+            );
+          }
+        } catch (_) {
+          await _reply('Could not search for "$query" right now.');
+        }
+        return;
+
+      case VoiceIntentType.startNavigation:
+        final loc = _ref.read(locationProvider).location;
+        final activeDest = destState.activeDestination;
+        if (journeyState.isActive) {
+          await _reply(
+            'Navigation to ${journeyState.journey!.originalDestination.name} is already active.',
+          );
+          return;
+        }
+        if (loc == null || activeDest == null) {
+          await _reply(
+            'Choose a destination first, or say "take me to" followed by a place name.',
+          );
+          return;
+        }
+        await journeyNotifier.startJourney(
+          origin: loc,
+          destination: JourneyDestination(
+            placeId: activeDest.placeId,
+            name: activeDest.name,
+            location: activeDest.location,
+          ),
+          initialRoute: destState.routePlan,
+        );
+        await _reply(
+          'Starting navigation to ${activeDest.name}.',
+          allowAutoResume: false,
+        );
+        return;
+
+      case VoiceIntentType.clearDestination:
+        if (!journeyState.isActive && !destState.isActive) {
+          await _reply('No active destination or route right now.');
+          return;
+        }
+        destNotifier.clearDestination();
+        resetTurnAnnouncements();
+        await journeyNotifier.clearJourney();
+        await _reply(
+          'Navigation stopped. Returned to Explore mode.',
+          allowAutoResume: false,
+        );
+        return;
+
+      case VoiceIntentType.tripStatus:
+        final activeRoute = journeyState.routePlan ?? destState.routePlan;
+        final destName =
+            journeyState.journey?.activeTarget?.name ??
+            journeyState.journey?.originalDestination.name ??
+            destState.activeDestination?.name;
+        if (activeRoute == null || destName == null) {
+          await _reply(
+            'No active route right now. Say "take me to" followed by a destination.',
+          );
+          return;
+        }
+        final remDist =
+            journeyState.remainingDistanceMeters ?? activeRoute.distanceMeters;
+        final remDur =
+            journeyState.remainingDurationSeconds ??
+            activeRoute.durationSeconds;
+        final eta =
+            journeyState.estimatedArrivalTime ??
+            _clock().add(Duration(seconds: remDur.round()));
+        final localEta = eta.toLocal();
+        final hh = localEta.hour.toString().padLeft(2, '0');
+        final mm = localEta.minute.toString().padLeft(2, '0');
+        await _reply(
+          'To $destName: ${formatDistanceMeters(remDist)} and ${formatDurationSeconds(remDur)} remaining. Estimated arrival at $hh:$mm.',
+        );
+        return;
+
+      case VoiceIntentType.nextTurn:
+        final step =
+            journeyState.currentStep ??
+            (destState.routePlan?.steps.isNotEmpty == true
+                ? destState.routePlan!.steps.first
+                : null);
+        if (step == null) {
+          await _reply(
+            'No upcoming turn instructions are available right now.',
+          );
+          return;
+        }
+        final dist =
+            journeyState.distanceToNextManeuverMeters ?? step.distanceMeters;
+        final prefix = dist > 0 ? 'In ${formatDistanceMeters(dist)}, ' : '';
+        await _reply('$prefix${step.instruction}.');
+        return;
+
+      case VoiceIntentType.whereAmI:
+        final loc = _ref.read(locationProvider).location;
+        if (loc == null) {
+          await _reply('Your GPS location is currently unavailable.');
+          return;
+        }
+        final speedPart = loc.reliableSpeedKmh != null
+            ? ' Moving at ${loc.reliableSpeedKmh!.round()} kilometers per hour.'
+            : '';
+        final destPart = journeyState.isActive
+            ? ' Currently navigating to ${journeyState.journey!.originalDestination.name}.'
+            : (destState.isActive
+                  ? ' Previewing route to ${destState.activeDestination!.name}.'
+                  : ' Explore mode is active.');
+        await _reply(
+          'GPS lock active within ${loc.accuracyMeters.round()} meters.$speedPart$destPart',
+        );
+        return;
+
+      case VoiceIntentType.selectRouteOption:
+        if (!destState.isActive && !journeyState.isActive) {
+          await _reply('Select a destination first before switching routes.');
+          return;
+        }
+        if (parsed.alternativeIndex != null &&
+            destState.alternatives.length > 1) {
+          final idx = parsed.alternativeIndex!.clamp(
+            0,
+            destState.alternatives.length - 1,
+          );
+          final chosen = destState.alternatives[idx];
+          destNotifier.selectAlternative(chosen);
+          if (journeyState.isActive) {
+            journeyNotifier.selectAlternativeRoute(chosen);
+            resetTurnAnnouncements();
+          }
+          await _reply(
+            'Switched to ${chosen.label} route: ${chosen.formattedDistance}, ${chosen.formattedDuration}.',
+          );
+          return;
+        }
+        final nextOpts = destState.routeOptions.copyWith(
+          preference:
+              parsed.routePreference ?? destState.routeOptions.preference,
+          avoidTolls: parsed.avoidTolls ?? destState.routeOptions.avoidTolls,
+          avoidHighways:
+              parsed.avoidHighways ?? destState.routeOptions.avoidHighways,
+        );
+        await destNotifier.fetchAlternatives(options: nextOpts);
+        final updatedRoute = _ref.read(destinationProvider).routePlan;
+        if (updatedRoute != null && updatedRoute.hasUsableGeometry) {
+          if (journeyState.isActive) {
+            journeyNotifier.selectAlternativeRoute(updatedRoute);
+            resetTurnAnnouncements();
+          }
+          await _reply(
+            'Updated to ${updatedRoute.label} route: ${updatedRoute.formattedDistance}, ${updatedRoute.formattedDuration}.',
+          );
+        } else {
+          await _reply('Could not update route options right now.');
+        }
+        return;
+
+      case VoiceIntentType.savePlace:
+        final items = _activeVisibleItems();
+        final target = _resolveTargetItem(parsed, items);
+        if (target == null) {
+          if (items.isEmpty) {
+            await _reply('There are no recommendations shown to save.');
+          } else {
+            await _reply(
+              'Which place should I save? First is ${items[0].place.name}.',
+            );
+          }
+          return;
+        }
+        await exploreNotifier.savePlace(target.place);
+        await _reply(
+          'Saved ${target.place.name} to your places.',
+          mentionedPlaceId: target.place.placeId,
+        );
+        return;
+
+      case VoiceIntentType.help:
+        await _reply(
+          'You can ask me to navigate anywhere like "take me to Munnar", check "what is my ETA", switch to the "shortest route", "avoid tolls", "find cafes", "add the first one as a stop", or "start navigation".',
         );
         return;
 

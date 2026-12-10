@@ -226,6 +226,8 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
     _latestPreferences = preferences;
     state = state.copyWith(
       activeDestination: destination,
+      clearRoutePlan: true,
+      alternatives: const [],
       searchResults: const [],
       isSearching: false,
       clearSearchError: true,
@@ -233,8 +235,11 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
       clearTripPurpose: true,
       clearError: true,
     );
-    await _fetchRouteFeed(destination, currentLocation, preferences);
-    await fetchAlternatives();
+    // Run corridor recommendations and route alternatives in parallel for faster preview.
+    await Future.wait<void>([
+      _fetchRouteFeed(destination, currentLocation, preferences),
+      fetchAlternatives(),
+    ]);
   }
 
   Future<void> fetchAlternatives({RouteOptionsModel? options}) async {
@@ -371,8 +376,11 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
         tripPurpose: state.tripPurpose,
       );
       if (!mounted) return;
-      // Rule 5: Never destroy the last valid route on a failed/limited route call!
-      final nextRoute = feed.route ?? state.routePlan;
+      // Rule 5: Never destroy the last valid route (or user-chosen alternative) on feed refresh!
+      final nextRoute =
+          (state.routePlan != null && state.routePlan!.hasUsableGeometry)
+          ? state.routePlan
+          : (feed.route ?? state.routePlan);
       state = state.copyWith(
         routePlan: nextRoute,
         items: feed.recommendations.isNotEmpty || !feed.limitedMode

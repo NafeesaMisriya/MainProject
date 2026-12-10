@@ -10,7 +10,11 @@ import 'package:routewise/data/repositories/destination_repository.dart';
 import 'package:routewise/features/destination/providers/destination_provider.dart';
 
 class FakeDestinationRepository extends DestinationRepository {
-  FakeDestinationRepository({this.onSearch, this.onFetchRoute}) : super(Dio());
+  FakeDestinationRepository({
+    this.onSearch,
+    this.onFetchRoute,
+    this.onFetchAlternatives,
+  }) : super(Dio());
 
   final Future<List<GeocodeCandidate>> Function(String query)? onSearch;
   final Future<RecommendationFeed> Function({
@@ -21,6 +25,13 @@ class FakeDestinationRepository extends DestinationRepository {
     String? tripPurpose,
   })?
   onFetchRoute;
+  final Future<RouteAlternativesResult> Function({
+    required double originLat,
+    required double originLng,
+    required GeocodeCandidate destination,
+    required RouteOptionsModel options,
+  })?
+  onFetchAlternatives;
 
   int searchCalls = 0;
   int routeCalls = 0;
@@ -63,6 +74,28 @@ class FakeDestinationRepository extends DestinationRepository {
       mode: 'destination',
       generatedAt: DateTime.now().toUtc(),
       recommendations: const [],
+      limitedMode: false,
+      providerUsed: 'openrouteservice',
+      attribution: '© openrouteservice by HeiGIT',
+    );
+  }
+
+  @override
+  Future<RouteAlternativesResult> fetchRouteAlternatives({
+    required double originLat,
+    required double originLng,
+    required GeocodeCandidate destination,
+    RouteOptionsModel options = const RouteOptionsModel(),
+  }) async {
+    if (onFetchAlternatives != null) {
+      return onFetchAlternatives!(
+        originLat: originLat,
+        originLng: originLng,
+        destination: destination,
+        options: options,
+      );
+    }
+    return const RouteAlternativesResult(
       limitedMode: false,
       providerUsed: 'openrouteservice',
       attribution: '© openrouteservice by HeiGIT',

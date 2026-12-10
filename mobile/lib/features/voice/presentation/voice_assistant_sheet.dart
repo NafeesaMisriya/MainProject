@@ -19,12 +19,12 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
   late final VoiceNotifier _voiceNotifier;
 
   static const _quickPrompts = <String>[
+    'Take me to Kochi',
+    'What is my ETA?',
+    'Shortest route',
     'Find cafes',
     'Something closer',
-    'Why the first one',
     'Add the first one as a stop',
-    'Show more',
-    'All nearby',
   ];
 
   @override
@@ -152,6 +152,14 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
                       onPressed: voiceNotifier.stopSpeaking,
                       icon: const Icon(Icons.volume_off, size: 16),
                       label: const Text('Stop speaking'),
+                    )
+                  else
+                    FilterChip(
+                      key: const Key('voice_hands_free_chip'),
+                      label: const Text('Hands-free'),
+                      visualDensity: VisualDensity.compact,
+                      selected: voiceState.continuousHandsFree,
+                      onSelected: voiceNotifier.setHandsFree,
                     ),
                 ],
               ),

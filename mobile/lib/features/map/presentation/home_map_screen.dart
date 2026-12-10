@@ -54,10 +54,39 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
   );
 
   MapLibreMapController? _mapController;
+  final Map<String, RoutePlan> _lineIdToRoute = <String, RoutePlan>{};
   bool _hasCenteredOnUser = false;
   bool _followUserCamera = true;
   bool _styleLoaded = false;
   int _overlaySyncVersion = 0;
+
+  @override
+  void dispose() {
+    _mapController?.onLineTapped.remove(_onRouteLineTapped);
+    super.dispose();
+  }
+
+  void _onRouteLineTapped(Line line) {
+    final tappedRoute = _lineIdToRoute[line.id];
+    if (tappedRoute == null || !tappedRoute.hasUsableGeometry) return;
+    final destState = ref.read(destinationProvider);
+    final journeyState = ref.read(journeyProvider);
+    final currentId =
+        journeyState.routePlan?.routeId ?? destState.routePlan?.routeId;
+    if (currentId == tappedRoute.routeId) return;
+
+    ref.read(destinationProvider.notifier).selectAlternative(tappedRoute);
+    if (journeyState.isActive) {
+      ref.read(journeyProvider.notifier).selectAlternativeRoute(tappedRoute);
+      ref.read(voiceProvider.notifier).resetTurnAnnouncements();
+    } else {
+      ref.read(voiceProvider.notifier).announceJourneyEvent(
+        eventId: 'preview-alt-${tappedRoute.routeId}-${DateTime.now().millisecondsSinceEpoch}',
+        message:
+            'Selected ${tappedRoute.label} route, ${tappedRoute.formattedDistance}, ${tappedRoute.formattedDuration}.',
+      );
+    }
+  }
 
   void _fitRouteBounds(List<RoutePoint> points) {
     final controller = _mapController;
@@ -129,11 +158,12 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     try {
       await controller.clearLines();
       await controller.clearCircles();
+      _lineIdToRoute.clear();
       if (syncVersion != _overlaySyncVersion) return;
 
       final activeRoute = journeyState.routePlan ?? destState.routePlan;
       if (journeyState.isActive || destState.isActive) {
-        // Draw unselected alternative routes first in muted slate-gray.
+        // Draw unselected alternative routes first in slate-gray (tappable on map).
         for (final alt in destState.alternatives) {
           if (activeRoute != null && alt.routeId == activeRoute.routeId) {
             continue;
@@ -142,28 +172,30 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           final altPts = alt.validGeometryPoints
               .map((pt) => LatLng(pt.latitude, pt.longitude))
               .toList();
-          await controller.addLine(
+          final line = await controller.addLine(
             LineOptions(
               geometry: altPts,
               lineColor: '#64748B',
-              lineWidth: 4.0,
-              lineOpacity: 0.6,
+              lineWidth: 5.5,
+              lineOpacity: 0.75,
             ),
           );
+          _lineIdToRoute[line.id] = alt;
         }
         // Draw selected active route on top in high-contrast teal.
         if (activeRoute != null && activeRoute.hasUsableGeometry) {
           final routePoints = activeRoute.validGeometryPoints
               .map((pt) => LatLng(pt.latitude, pt.longitude))
               .toList();
-          await controller.addLine(
+          final line = await controller.addLine(
             LineOptions(
               geometry: routePoints,
               lineColor: '#0F766E',
-              lineWidth: 5.5,
-              lineOpacity: 0.95,
+              lineWidth: 6.5,
+              lineOpacity: 0.98,
             ),
           );
+          _lineIdToRoute[line.id] = activeRoute;
         }
       }
 
@@ -455,17 +487,17 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           _fitRouteBounds(next.routePlan!.validGeometryPoints);
         }
       }
-      if (next.isActive) {
-        final evt = next.lastEvent;
-        if (evt != null && evt.id != previous?.lastEvent?.id) {
-          voiceNotifier.announceJourneyEvent(
-            eventId: evt.id,
-            message: evt.announcement,
-          );
-          if (evt.refreshesCorridor && ref.read(destinationProvider).isActive) {
-            destNotifier.refreshManual();
-          }
+      final evt = next.lastEvent;
+      if (evt != null && evt.id != previous?.lastEvent?.id) {
+        voiceNotifier.announceJourneyEvent(
+          eventId: evt.id,
+          message: evt.announcement,
+        );
+        if (evt.refreshesCorridor && ref.read(destinationProvider).isActive) {
+          destNotifier.refreshManual();
         }
+      }
+      if (next.isActive) {
         if (next.destinationReached &&
             !(previous?.destinationReached ?? false)) {
           voiceNotifier.announceTurnInstruction(
@@ -507,6 +539,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
             attributionButtonMargins: const Point(-1000, -1000),
             onMapCreated: (controller) {
               _mapController = controller;
+              controller.onLineTapped.add(_onRouteLineTapped);
             },
             onStyleLoadedCallback: () {
               _styleLoaded = true;

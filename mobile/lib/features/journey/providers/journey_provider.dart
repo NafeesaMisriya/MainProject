@@ -482,17 +482,34 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
         ? initialRoute
         : null;
 
-    state = state.copyWith(
-      isLoading: true,
-      clearError: true,
-      clearArrivedStopNotice: true,
-      clearRemainingMetrics: true,
-      offRouteDetected: false,
-      destinationReached: false,
-      currentStepIndex: 0,
-      currentSpeedKmh: origin.reliableSpeedKmh,
-      clearSpeed: origin.reliableSpeedKmh == null,
-      routePlan: usableInitialRoute,
+    // Emit navigationStarted immediately when preview route is ready so voice begins without network delay.
+    JourneyEvent? immediateStartEvent;
+    if (usableInitialRoute != null) {
+      final firstStep = usableInitialRoute.steps.isNotEmpty
+          ? ' ${usableInitialRoute.steps.first.instruction}.'
+          : '';
+      immediateStartEvent = _emitEvent(
+        JourneyEventType.navigationStarted,
+        'Starting navigation to ${destination.name}, ${usableInitialRoute.formattedDistance}, ${usableInitialRoute.formattedDuration}.$firstStep',
+      );
+    }
+
+    state = _withInitialRouteMetrics(
+      state.copyWith(
+        isLoading: true,
+        clearError: true,
+        clearArrivedStopNotice: true,
+        clearRemainingMetrics: usableInitialRoute == null,
+        offRouteDetected: false,
+        destinationReached: false,
+        currentStepIndex: 0,
+        currentSpeedKmh: origin.reliableSpeedKmh,
+        clearSpeed: origin.reliableSpeedKmh == null,
+        routePlan: usableInitialRoute,
+        lastEvent: immediateStartEvent,
+      ),
+      usableInitialRoute,
+      speedKmh: origin.reliableSpeedKmh,
     );
     try {
       final res = await _repository.startJourney(
@@ -515,7 +532,7 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
           hasUsableEffective && effectiveRoute.steps.isNotEmpty
           ? ' ${effectiveRoute.steps.first.instruction}.'
           : '';
-      final startEvent = hasUsableEffective
+      final startEvent = (immediateStartEvent == null && hasUsableEffective)
           ? _emitEvent(
               JourneyEventType.navigationStarted,
               'Starting navigation to ${destination.name}, ${effectiveRoute.formattedDistance}, ${effectiveRoute.formattedDuration}.$firstStepText',

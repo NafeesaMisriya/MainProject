@@ -9,6 +9,15 @@ enum VoiceIntentType {
   whyPlace,
   repeatLast,
   addStopOrNavigate,
+  navigateToDestination,
+  startNavigation,
+  clearDestination,
+  tripStatus,
+  nextTurn,
+  whereAmI,
+  selectRouteOption,
+  savePlace,
+  help,
   skipStop,
   completeStop,
   openInMaps,
@@ -27,6 +36,11 @@ class ParsedVoiceIntent {
     this.tripPurpose,
     this.ordinalIndex,
     this.usesDeicticReference = false,
+    this.destinationQuery,
+    this.routePreference,
+    this.avoidTolls,
+    this.avoidHighways,
+    this.alternativeIndex,
   });
 
   final VoiceIntentType type;
@@ -39,6 +53,17 @@ class ParsedVoiceIntent {
 
   /// True when user says "that one", "this one", "there", or "it".
   final bool usesDeicticReference;
+
+  /// Free-text destination extracted from e.g. "Take me to Munnar".
+  final String? destinationQuery;
+
+  /// Route preference ('fastest' | 'shortest' | 'easiest') for route switching.
+  final String? routePreference;
+  final bool? avoidTolls;
+  final bool? avoidHighways;
+
+  /// 0-based alternative index (e.g. "alternative 2" -> 1).
+  final int? alternativeIndex;
 }
 
 /// Deterministic, zero-cost intent & entity parser for RouteWise voice commands (Rule 4).
@@ -187,13 +212,136 @@ class VoiceIntentParser {
       );
     }
 
-    // 5. Add stop / navigate there (Rule 5: never silently replaces original destination)
+    // 4b. Start / stop / clear navigation
+    if (normalized.contains('start navigation') ||
+        normalized.contains('begin navigation') ||
+        normalized.contains('start trip') ||
+        normalized.contains('begin trip') ||
+        normalized.contains('start route') ||
+        normalized.contains('start driving') ||
+        normalized == 'lets go' ||
+        normalized == 'let s go' ||
+        normalized == 'let us go') {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.startNavigation,
+        rawTranscript: cleaned,
+      );
+    }
+    if (normalized.contains('stop navigation') ||
+        normalized.contains('cancel navigation') ||
+        normalized.contains('end navigation') ||
+        normalized.contains('cancel trip') ||
+        normalized.contains('end trip') ||
+        normalized.contains('stop trip') ||
+        normalized.contains('clear destination') ||
+        normalized.contains('cancel route')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.clearDestination,
+        rawTranscript: cleaned,
+      );
+    }
+
+    // 4c. Live trip status, ETA, next turn, and current location
+    if (normalized.contains('eta') ||
+        normalized.contains('how far') ||
+        normalized.contains('how long') ||
+        normalized.contains('how much time') ||
+        normalized.contains('time left') ||
+        normalized.contains('distance left') ||
+        normalized.contains('remaining distance') ||
+        normalized.contains('when will i arrive') ||
+        normalized.contains('when will i reach') ||
+        normalized.contains('when do we arrive') ||
+        normalized.contains('arrival time')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.tripStatus,
+        rawTranscript: cleaned,
+      );
+    }
+    if (normalized.contains('next turn') ||
+        normalized.contains('where do i turn') ||
+        normalized.contains('next instruction') ||
+        normalized.contains('next maneuver') ||
+        normalized.contains('upcoming turn')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.nextTurn,
+        rawTranscript: cleaned,
+      );
+    }
+    if (normalized.contains('where am i') ||
+        normalized.contains('my location') ||
+        normalized.contains('current location')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.whereAmI,
+        rawTranscript: cleaned,
+      );
+    }
+
+    // 4d. Route preferences & alternative route selection by voice
+    final routePrefIntent = _tryParseRouteOption(normalized, cleaned, ordinal);
+    if (routePrefIntent != null) {
+      return routePrefIntent;
+    }
+
+    // 4e. Save / bookmark a recommendation
+    if (normalized.contains('save ') ||
+        normalized.contains('bookmark') ||
+        normalized == 'save') {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.savePlace,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference:
+            deictic ||
+            normalized.contains('this') ||
+            normalized.contains('that'),
+      );
+    }
+
+    // 4f. Assistant help / capabilities
+    if (normalized == 'help' ||
+        normalized.contains('what can you do') ||
+        normalized.contains('what can i say') ||
+        normalized.contains('voice commands')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.help,
+        rawTranscript: cleaned,
+      );
+    }
+
+    // 5. Add stop / navigate to recommendation OR free-text destination
     if (normalized.contains('add stop') ||
         normalized.contains('as a stop') ||
-        normalized.contains('stop at') ||
-        normalized.contains('navigate') ||
+        normalized.contains('stop at')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.addStopOrNavigate,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: deictic,
+      );
+    }
+    if (normalized.contains('navigate') ||
         normalized.contains('take me') ||
-        normalized.contains('go to')) {
+        normalized.contains('go to') ||
+        normalized.contains('directions to') ||
+        normalized.contains('drive to') ||
+        normalized.contains('route to')) {
+      if (ordinal != null || deictic) {
+        return ParsedVoiceIntent(
+          type: VoiceIntentType.addStopOrNavigate,
+          rawTranscript: cleaned,
+          ordinalIndex: ordinal,
+          usesDeicticReference: deictic,
+        );
+      }
+      final destQuery = _extractDestinationQuery(normalized);
+      if (destQuery != null && destQuery.length >= 2) {
+        return ParsedVoiceIntent(
+          type: VoiceIntentType.navigateToDestination,
+          rawTranscript: cleaned,
+          destinationQuery: destQuery,
+        );
+      }
       return ParsedVoiceIntent(
         type: VoiceIntentType.addStopOrNavigate,
         rawTranscript: cleaned,
@@ -299,6 +447,99 @@ class VoiceIntentParser {
       type: VoiceIntentType.unknown,
       rawTranscript: cleaned,
     );
+  }
+
+  ParsedVoiceIntent? _tryParseRouteOption(
+    String normalized,
+    String raw,
+    int? ordinal,
+  ) {
+    String? pref;
+    if (normalized.contains('shortest route') ||
+        normalized.contains('shortest path') ||
+        normalized.contains('shortest way') ||
+        normalized == 'shortest') {
+      pref = 'shortest';
+    } else if (normalized.contains('easiest route') ||
+        normalized.contains('easiest path') ||
+        normalized.contains('fewer turns') ||
+        normalized == 'easiest') {
+      pref = 'easiest';
+    } else if (normalized.contains('fastest route') ||
+        normalized.contains('fastest path') ||
+        normalized.contains('quickest route') ||
+        normalized == 'fastest') {
+      pref = 'fastest';
+    }
+
+    bool? avoidTolls;
+    if (normalized.contains('avoid toll') || normalized.contains('no toll')) {
+      avoidTolls = true;
+    } else if (normalized.contains('allow toll') ||
+        normalized.contains('include toll')) {
+      avoidTolls = false;
+    }
+
+    bool? avoidHighways;
+    if (normalized.contains('avoid highway') ||
+        normalized.contains('no highway')) {
+      avoidHighways = true;
+    } else if (normalized.contains('allow highway') ||
+        normalized.contains('include highway')) {
+      avoidHighways = false;
+    }
+
+    int? altIndex;
+    final altNumMatch = RegExp(
+      r'\b(?:alternative|route|path)\s+(1|2|3|one|two|three)\b',
+    ).firstMatch(normalized);
+    if (altNumMatch != null) {
+      final token = altNumMatch.group(1);
+      altIndex = switch (token) {
+        '1' || 'one' => 0,
+        '2' || 'two' => 1,
+        '3' || 'three' => 2,
+        _ => null,
+      };
+    } else if ((normalized.contains('route') || normalized.contains('path')) &&
+        ordinal != null) {
+      altIndex = ordinal;
+    } else if (normalized.contains('another route') ||
+        normalized.contains('other route') ||
+        normalized.contains('switch route') ||
+        normalized.contains('next route') ||
+        normalized.contains('alternate route')) {
+      altIndex = 1;
+    }
+
+    if (pref != null ||
+        avoidTolls != null ||
+        avoidHighways != null ||
+        altIndex != null) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.selectRouteOption,
+        rawTranscript: raw,
+        routePreference: pref,
+        avoidTolls: avoidTolls,
+        avoidHighways: avoidHighways,
+        alternativeIndex: altIndex,
+      );
+    }
+    return null;
+  }
+
+  String? _extractDestinationQuery(String normalized) {
+    final match = RegExp(
+      r'\b(?:take me to|navigate to|directions to|drive to|go to|route to|head to)\s+(.+)$',
+    ).firstMatch(normalized);
+    if (match == null) return null;
+    var query = (match.group(1) ?? '').trim();
+    query = query.replaceAll(RegExp(r'\b(please|now|right now)$'), '').trim();
+    if (query.isEmpty ||
+        const {'there', 'here', 'it', 'that', 'this'}.contains(query)) {
+      return null;
+    }
+    return query;
   }
 
   int? _extractOrdinal(String text) {
