@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 
+from app.core.auth import resolve_principal
 from app.core.budget import (
     DEBUG_QUOTA_OVERRIDE_HEADER,
     resolve_debug_quota_override,
@@ -12,15 +13,6 @@ from app.services.discovery_service import encode_geohash
 
 router = APIRouter(prefix="/geocoding", tags=["geocoding"])
 
-_DEFAULT_CLIENT_ID = "local-guest"
-
-
-def _normalize_client_id(client_id: str | None) -> str:
-    if not client_id:
-        return _DEFAULT_CLIENT_ID
-    cleaned = client_id.strip()[:120]
-    return cleaned or _DEFAULT_CLIENT_ID
-
 
 @router.get("/search", response_model=list[GeocodeCandidate])
 async def search_destinations(
@@ -29,12 +21,17 @@ async def search_destinations(
     lat: float | None = Query(default=None, ge=-90.0, le=90.0),
     lng: float | None = Query(default=None, ge=-180.0, le=180.0),
     limit: int = Query(default=5, ge=1, le=10),
+    authorization: str | None = Header(default=None),
     x_routewise_client_id: str | None = Header(default=None),
     x_routewise_debug_quota_override: str | None = Header(
         default=None, alias=DEBUG_QUOTA_OVERRIDE_HEADER
     ),
 ) -> list[GeocodeCandidate]:
     """Resolve destination query via configured GeocodingProvider with TTL caching."""
+    principal = await resolve_principal(
+        request, authorization=authorization, client_id=x_routewise_client_id
+    )
+
     cleaned = q.strip()
     if len(cleaned) < 3:
         return []
@@ -54,14 +51,13 @@ async def search_destinations(
 
     settings = request.app.state.settings
     budget = request.app.state.budget
-    client_key = _normalize_client_id(x_routewise_client_id)
     debug_override = resolve_debug_quota_override(
         x_routewise_debug_quota_override, settings
     )
 
     user_decision = budget.check_and_consume_user_quota(
-        user_key=client_key,
-        tier="guest",
+        user_key=principal.user_key,
+        tier=principal.tier,
         endpoint_group="search",
         debug_override=debug_override,
     )
