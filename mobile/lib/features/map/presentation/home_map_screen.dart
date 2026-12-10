@@ -9,6 +9,7 @@ import 'package:routewise/core/config/app_config.dart';
 import 'package:routewise/core/location/location_models.dart';
 import 'package:routewise/data/models/journey_models.dart';
 import 'package:routewise/data/models/recommendation.dart';
+import 'package:routewise/data/models/route_models.dart';
 import 'package:routewise/features/debug_panel/debug_panel_sheet.dart';
 import 'package:routewise/features/destination/presentation/destination_search_bar.dart';
 import 'package:routewise/features/destination/providers/destination_provider.dart';
@@ -55,6 +56,46 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
   MapLibreMapController? _mapController;
   bool _hasCenteredOnUser = false;
   bool _styleLoaded = false;
+  int _overlaySyncVersion = 0;
+
+  void _fitRouteBounds(List<RoutePoint> points) {
+    final controller = _mapController;
+    if (controller == null || points.isEmpty) return;
+    if (points.length == 1) {
+      _centerOnLatLng(
+        points.first.latitude,
+        points.first.longitude,
+        zoom: 14.0,
+      );
+      return;
+    }
+    var minLat = points.first.latitude;
+    var maxLat = points.first.latitude;
+    var minLng = points.first.longitude;
+    var maxLng = points.first.longitude;
+    for (final pt in points) {
+      if (pt.latitude < minLat) minLat = pt.latitude;
+      if (pt.latitude > maxLat) maxLat = pt.latitude;
+      if (pt.longitude < minLng) minLng = pt.longitude;
+      if (pt.longitude > maxLng) maxLng = pt.longitude;
+    }
+    if ((maxLat - minLat).abs() < 1e-4 && (maxLng - minLng).abs() < 1e-4) {
+      _centerOnLatLng(minLat, minLng, zoom: 14.5);
+      return;
+    }
+    controller.animateCamera(
+      CameraUpdate.newLatLngBounds(
+        LatLngBounds(
+          southwest: LatLng(minLat, minLng),
+          northeast: LatLng(maxLat, maxLng),
+        ),
+        left: 48,
+        right: 48,
+        top: 180,
+        bottom: 260,
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -83,26 +124,27 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
   ) async {
     final controller = _mapController;
     if (controller == null || !_styleLoaded) return;
+    final syncVersion = ++_overlaySyncVersion;
     try {
       await controller.clearLines();
       await controller.clearCircles();
+      if (syncVersion != _overlaySyncVersion) return;
 
       final activeRoute = journeyState.routePlan ?? destState.routePlan;
       if ((journeyState.isActive || destState.isActive) &&
-          activeRoute != null) {
-        final routePoints = activeRoute.geometryPoints
+          activeRoute != null &&
+          activeRoute.hasUsableGeometry) {
+        final routePoints = activeRoute.validGeometryPoints
             .map((pt) => LatLng(pt.latitude, pt.longitude))
             .toList();
-        if (routePoints.length >= 2) {
-          await controller.addLine(
-            LineOptions(
-              geometry: routePoints,
-              lineColor: '#0F766E',
-              lineWidth: 5.0,
-              lineOpacity: 0.9,
-            ),
-          );
-        }
+        await controller.addLine(
+          LineOptions(
+            geometry: routePoints,
+            lineColor: '#0F766E',
+            lineWidth: 5.0,
+            lineOpacity: 0.9,
+          ),
+        );
       }
 
       // Draw pending/active intermediate stop pins (amber) if any.
@@ -251,8 +293,10 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           _centerOnLatLng(loc.latitude, loc.longitude);
         }
         final prefs = ref.read(preferencesProvider).preferences;
-        exploreNotifier.onLocationUpdate(loc, prefs);
-        if (ref.read(destinationProvider).isActive) {
+        final isDestActive = ref.read(destinationProvider).isActive;
+        if (!isDestActive) {
+          exploreNotifier.onLocationUpdate(loc, prefs);
+        } else {
           destNotifier.onLocationUpdate(loc, prefs);
         }
         if (ref.read(journeyProvider).isActive) {
@@ -271,7 +315,8 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
       }
     });
 
-    // Keep MapLibre recommendation markers synced with visible Explore feed.
+    // Keep MapLibre recommendation markers synced with visible Explore feed
+    // and trigger automatic voice announcements for newly eligible places.
     ref.listen<ExploreState>(exploreProvider, (previous, next) {
       if (previous?.visibleItems != next.visibleItems ||
           previous?.selectedPlaceId != next.selectedPlaceId ||
@@ -281,6 +326,15 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           ref.read(destinationProvider),
           ref.read(journeyProvider),
         );
+        if (!ref.read(destinationProvider).isActive &&
+            previous?.visibleItems != next.visibleItems &&
+            next.visibleItems.isNotEmpty) {
+          voiceNotifier.announceEligibleRecommendation(
+            next.visibleItems,
+            isDestinationMode: false,
+            speedKmh: ref.read(locationProvider).location?.reliableSpeedKmh,
+          );
+        }
       }
     });
 
@@ -290,6 +344,9 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           previous?.activeDestination != next.activeDestination ||
           previous?.items != next.items ||
           previous?.selectedPlaceId != next.selectedPlaceId) {
+        if (next.routePlan != null && next.routePlan!.hasUsableGeometry) {
+          journeyNotifier.syncRouteFromDestination(next.routePlan!);
+        }
         _syncMapOverlays(
           ref.read(exploreProvider),
           next,
@@ -297,11 +354,15 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
         );
         if (previous?.routePlan != next.routePlan &&
             next.routePlan != null &&
-            next.routePlan!.geometryPoints.isNotEmpty) {
-          final mid = next
-              .routePlan!
-              .geometryPoints[next.routePlan!.geometryPoints.length ~/ 2];
-          _centerOnLatLng(mid.latitude, mid.longitude, zoom: 11.0);
+            next.routePlan!.hasUsableGeometry) {
+          _fitRouteBounds(next.routePlan!.validGeometryPoints);
+        }
+        if (previous?.items != next.items && next.items.isNotEmpty) {
+          voiceNotifier.announceEligibleRecommendation(
+            next.items,
+            isDestinationMode: true,
+            speedKmh: ref.read(locationProvider).location?.reliableSpeedKmh,
+          );
         }
       }
     });
@@ -315,6 +376,11 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           ref.read(destinationProvider),
           next,
         );
+        if (previous?.routePlan != next.routePlan &&
+            next.routePlan != null &&
+            next.routePlan!.hasUsableGeometry) {
+          _fitRouteBounds(next.routePlan!.validGeometryPoints);
+        }
       }
     });
 
@@ -401,6 +467,11 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                     if (journeyState.isActive)
                       JourneyGuidanceBanner(
                         journeyState: journeyState,
+                        fallbackRoute: destState.routePlan,
+                        onRetryRoute: locState.location != null
+                            ? () =>
+                                  journeyNotifier.retryRoute(locState.location!)
+                            : null,
                         onCompleteStop: (stopId) {
                           final loc = locState.location;
                           if (loc != null) {
@@ -483,6 +554,20 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                               const SizedBox(width: 8),
                             ],
                             FloatingActionButton.small(
+                              key: const Key('voice_mute_toggle_fab'),
+                              heroTag: 'voice_mute',
+                              tooltip: voiceState.isMuted
+                                  ? 'Unmute voice alerts'
+                                  : 'Mute voice alerts',
+                              onPressed: voiceNotifier.toggleMute,
+                              child: Icon(
+                                voiceState.isMuted
+                                    ? Icons.volume_off
+                                    : Icons.volume_up,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FloatingActionButton.small(
                               key: const Key('voice_mic_fab'),
                               heroTag: 'voice_mic',
                               tooltip: 'Voice assistant (push-to-talk)',
@@ -557,6 +642,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                             item.place.longitude,
                             zoom: 15.5,
                           );
+                          voiceNotifier.announceSelectedPlace(item);
                         },
                         onOpenDetails: _openPlaceDetails,
                         onSave: (place) => exploreNotifier.savePlace(place),

@@ -48,6 +48,11 @@ class GeolocatorLocationService implements LocationService {
       accuracyMeters: position.accuracy,
       timestamp: position.timestamp,
       isApproximate: approx,
+      speedMps: position.speed >= 0 ? position.speed : null,
+      speedAccuracyMps: position.speedAccuracy >= 0
+          ? position.speedAccuracy
+          : null,
+      headingDegrees: position.heading >= 0 ? position.heading : null,
     );
   }
 

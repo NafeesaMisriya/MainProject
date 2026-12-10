@@ -58,7 +58,7 @@ class RequestBudgetGuard:
         return None, None
 
     def _user_limit(self, tier: str, endpoint_group: str) -> int:
-        is_signed_in = tier.lower() == "signed_in"
+        is_signed_in = tier.lower() in {"user", "signed_in"}
         group = endpoint_group.lower()
         if group == "explore":
             return (

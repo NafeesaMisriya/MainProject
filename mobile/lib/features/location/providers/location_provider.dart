@@ -147,7 +147,7 @@ class LocationNotifier extends StateNotifier<LocationState> {
   void _startForegroundStream() {
     _subscription?.cancel();
     _subscription = _service
-        .positionStream(distanceFilterMeters: 50)
+        .positionStream(distanceFilterMeters: 15)
         .listen(
           (fix) {
             if (!mounted) return;

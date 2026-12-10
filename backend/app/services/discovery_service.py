@@ -132,6 +132,7 @@ class DiscoveryService:
         user_key: str,
         user_tier: str = "guest",
         debug_override: bool = False,
+        consume_user_quota: bool = True,
         limit: int = 25,
     ) -> DiscoveryResult:
         """Discover nearby places with geohash caching, quota guards, and clean degradation."""
@@ -147,20 +148,21 @@ class DiscoveryService:
                 limited_mode=False,
             )
 
-        user_decision = self._budget.check_and_consume_user_quota(
-            user_key=user_key,
-            tier=user_tier,
-            endpoint_group="explore",
-            debug_override=debug_override,
-        )
-        if not user_decision.allowed:
-            return DiscoveryResult(
-                places=[],
-                provider_used=self._registry.places.name,
-                attribution=self._registry.places.attribution,
-                limited_mode=True,
-                limited_reason=user_decision.reason or "user_quota",
+        if consume_user_quota:
+            user_decision = self._budget.check_and_consume_user_quota(
+                user_key=user_key,
+                tier=user_tier,
+                endpoint_group="explore",
+                debug_override=debug_override,
             )
+            if not user_decision.allowed:
+                return DiscoveryResult(
+                    places=[],
+                    provider_used=self._registry.places.name,
+                    attribution=self._registry.places.attribution,
+                    limited_mode=True,
+                    limited_reason=user_decision.reason or "user_quota",
+                )
 
         primary = self._registry.places
         provider_decision = self._budget.check_and_consume_provider_quota(primary.name)

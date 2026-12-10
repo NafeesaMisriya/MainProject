@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'package:routewise/data/models/route_models.dart';
 import 'package:routewise/features/journey/providers/journey_provider.dart';
 
 /// Top advisory guidance & intermediate-stop management banner (Rules 5 & 11).
@@ -7,6 +8,8 @@ class JourneyGuidanceBanner extends StatelessWidget {
   const JourneyGuidanceBanner({
     super.key,
     required this.journeyState,
+    this.fallbackRoute,
+    this.onRetryRoute,
     required this.onCompleteStop,
     required this.onSkipStop,
     required this.onOpenInGoogleMaps,
@@ -14,10 +17,31 @@ class JourneyGuidanceBanner extends StatelessWidget {
   });
 
   final JourneyControllerState journeyState;
+  final RoutePlan? fallbackRoute;
+  final VoidCallback? onRetryRoute;
   final void Function(String stopId) onCompleteStop;
   final void Function(String stopId) onSkipStop;
   final VoidCallback onOpenInGoogleMaps;
   final VoidCallback onRequestClearDestination;
+
+  String _formatEta(DateTime dt) {
+    final local = dt.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return 'ETA $hh:$mm';
+  }
+
+  String _unavailableReasonText() {
+    if (journeyState.errorMessage != null &&
+        journeyState.errorMessage!.isNotEmpty) {
+      return 'Route unavailable · ${journeyState.errorMessage}';
+    }
+    if (journeyState.limitedReason != null &&
+        journeyState.limitedReason!.isNotEmpty) {
+      return 'Route unavailable (${journeyState.limitedReason})';
+    }
+    return 'Route unavailable';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -25,14 +49,40 @@ class JourneyGuidanceBanner extends StatelessWidget {
     if (journey == null || !journey.isActive) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
-    final route = journeyState.routePlan;
+    final route = journeyState.routePlan ?? fallbackRoute;
     final step = journeyState.currentStep;
     final target = journey.activeTarget ?? journey.originalDestination;
     final remainingStops = journey.remainingStops;
 
-    final routeSummary = route != null
-        ? '${route.formattedDistance} · ${route.formattedDuration}'
-        : (journeyState.isLoading ? 'Computing route...' : 'Route unavailable');
+    final remDist =
+        journeyState.remainingDistanceMeters ?? route?.distanceMeters;
+    final remDur =
+        journeyState.remainingDurationSeconds ?? route?.durationSeconds;
+    final eta = journeyState.estimatedArrivalTime;
+    final speedKmh = journeyState.currentSpeedKmh;
+
+    String routeSummary;
+    if (journeyState.destinationReached) {
+      routeSummary = 'Destination reached';
+    } else if (route != null) {
+      final parts = <String>[
+        if (remDist != null)
+          formatDistanceMeters(remDist)
+        else
+          route.formattedDistance,
+        if (remDur != null)
+          formatDurationSeconds(remDur)
+        else
+          route.formattedDuration,
+        if (eta != null) _formatEta(eta),
+        if (speedKmh != null) '${speedKmh.round()} km/h',
+      ];
+      routeSummary = parts.join(' · ');
+    } else if (journeyState.isLoading || journeyState.isRerouting) {
+      routeSummary = 'Computing route...';
+    } else {
+      routeSummary = _unavailableReasonText();
+    }
 
     return Material(
       key: const Key('journey_guidance_banner'),
@@ -48,7 +98,9 @@ class JourneyGuidanceBanner extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  Icons.navigation_outlined,
+                  journeyState.destinationReached
+                      ? Icons.flag
+                      : Icons.navigation_outlined,
                   size: 20,
                   color: theme.colorScheme.onPrimaryContainer,
                 ),
@@ -103,9 +155,10 @@ class JourneyGuidanceBanner extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       Text(
-                        step != null
+                        step != null && !journeyState.destinationReached
                             ? '${step.instruction} · $routeSummary'
                             : routeSummary,
+                        key: const Key('journey_route_summary_text'),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onPrimaryContainer,
                         ),
@@ -126,6 +179,20 @@ class JourneyGuidanceBanner extends StatelessWidget {
                 ),
               ],
             ),
+            if (route != null && !journeyState.destinationReached) ...[
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  key: const Key('journey_progress_bar'),
+                  value: journeyState.progressFraction.clamp(0.0, 1.0),
+                  minHeight: 4,
+                  backgroundColor: theme.colorScheme.surface.withValues(
+                    alpha: 0.45,
+                  ),
+                ),
+              ),
+            ],
             if (journeyState.arrivedStopNotice != null) ...[
               const SizedBox(height: 6),
               Text(
@@ -190,8 +257,28 @@ class JourneyGuidanceBanner extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 6),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                if (route == null &&
+                    !journeyState.isLoading &&
+                    !journeyState.isRerouting &&
+                    onRetryRoute != null)
+                  FilledButton.tonalIcon(
+                    key: const Key('retry_route_button'),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                    ),
+                    onPressed: onRetryRoute,
+                    icon: const Icon(Icons.refresh, size: 14),
+                    label: const Text('Retry route'),
+                  ),
                 OutlinedButton.icon(
                   key: const Key('open_leg_in_google_maps_button'),
                   style: OutlinedButton.styleFrom(
@@ -205,14 +292,12 @@ class JourneyGuidanceBanner extends StatelessWidget {
                   icon: const Icon(Icons.open_in_new, size: 14),
                   label: const Text('Open leg in Google Maps'),
                 ),
-                if (journeyState.isRerouting) ...[
-                  const SizedBox(width: 8),
+                if (journeyState.isRerouting || journeyState.isLoading)
                   const SizedBox(
                     width: 14,
                     height: 14,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
-                ],
               ],
             ),
           ],

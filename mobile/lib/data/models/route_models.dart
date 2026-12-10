@@ -15,6 +15,14 @@ class RoutePoint {
   final double latitude;
   final double longitude;
 
+  bool get isValidCoordinate =>
+      latitude.isFinite &&
+      longitude.isFinite &&
+      latitude >= -90.0 &&
+      latitude <= 90.0 &&
+      longitude >= -180.0 &&
+      longitude <= 180.0;
+
   Map<String, double> toJson() => <String, double>{
     'latitude': latitude,
     'longitude': longitude,
@@ -133,16 +141,29 @@ class RoutePlan {
   final String attribution;
   final bool isAdvisory;
 
-  String get formattedDistance {
-    if (distanceMeters < 1000) return '${distanceMeters.round()} m';
-    return '${(distanceMeters / 1000.0).toStringAsFixed(1)} km';
-  }
+  List<RoutePoint> get validGeometryPoints => geometryPoints
+      .where((pt) => pt.isValidCoordinate)
+      .toList(growable: false);
 
-  String get formattedDuration {
-    final totalMin = (durationSeconds / 60.0).round();
-    if (totalMin < 60) return '~$totalMin min';
-    final hours = totalMin ~/ 60;
-    final mins = totalMin % 60;
-    return mins == 0 ? '~${hours}h' : '~${hours}h ${mins}m';
-  }
+  bool get hasUsableGeometry => validGeometryPoints.length >= 2;
+
+  String get formattedDistance => formatDistanceMeters(distanceMeters);
+
+  String get formattedDuration => formatDurationSeconds(durationSeconds);
+}
+
+String formatDistanceMeters(double meters) {
+  if (!meters.isFinite || meters < 0) return '—';
+  if (meters < 1000) return '${meters.round()} m';
+  return '${(meters / 1000.0).toStringAsFixed(1)} km';
+}
+
+String formatDurationSeconds(double seconds) {
+  if (!seconds.isFinite || seconds < 0) return '—';
+  final totalMin = (seconds / 60.0).round();
+  if (totalMin < 1) return '<1 min';
+  if (totalMin < 60) return '~$totalMin min';
+  final hours = totalMin ~/ 60;
+  final mins = totalMin % 60;
+  return mins == 0 ? '~${hours}h' : '~${hours}h ${mins}m';
 }

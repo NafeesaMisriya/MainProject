@@ -13,23 +13,134 @@ import 'package:routewise/data/models/route_models.dart';
 import 'package:routewise/data/repositories/journey_repository.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
 
-/// Compute minimum straight-line distance in meters from [point] to [polyline].
+/// Explicit navigation lifecycle states.
+enum NavigationStatus {
+  noDestination,
+  calculating,
+  routeAvailable,
+  routeUnavailable,
+  navigating,
+  recalculating,
+  destinationReached,
+}
+
+/// Result of projecting a GPS point onto a route polyline.
+@immutable
+class RouteProgressMetrics {
+  const RouteProgressMetrics({
+    required this.distanceFromRouteMeters,
+    required this.remainingDistanceMeters,
+    required this.remainingDurationSeconds,
+    required this.progressFraction,
+  });
+
+  final double distanceFromRouteMeters;
+  final double remainingDistanceMeters;
+  final double remainingDurationSeconds;
+  final double progressFraction;
+}
+
+/// Projects [point] onto [polyline] using equirectangular segment projection
+/// and computes true perpendicular distance, remaining distance, remaining ETA,
+/// and [0.0..1.0] route progress.
+RouteProgressMetrics projectLocationOntoRoute(
+  RoutePoint point,
+  List<RoutePoint> polyline, {
+  required double totalDistanceMeters,
+  required double totalDurationSeconds,
+}) {
+  if (polyline.length < 2) {
+    return RouteProgressMetrics(
+      distanceFromRouteMeters: double.infinity,
+      remainingDistanceMeters: totalDistanceMeters,
+      remainingDurationSeconds: totalDurationSeconds,
+      progressFraction: 0.0,
+    );
+  }
+
+  final segLengths = <double>[];
+  var polyTotal = 0.0;
+  for (var i = 0; i < polyline.length - 1; i++) {
+    final segLen = haversineDistanceMeters(
+      polyline[i].latitude,
+      polyline[i].longitude,
+      polyline[i + 1].latitude,
+      polyline[i + 1].longitude,
+    );
+    segLengths.add(segLen);
+    polyTotal += segLen;
+  }
+
+  var bestDist = double.infinity;
+  var bestTraveled = 0.0;
+  var cumBefore = 0.0;
+
+  final cosLat = cos(point.latitude * pi / 180.0);
+  const metersPerDegLat = 111320.0;
+  final metersPerDegLng = metersPerDegLat * cosLat;
+
+  for (var i = 0; i < polyline.length - 1; i++) {
+    final a = polyline[i];
+    final b = polyline[i + 1];
+    final ax = (a.longitude - point.longitude) * metersPerDegLng;
+    final ay = (a.latitude - point.latitude) * metersPerDegLat;
+    final bx = (b.longitude - point.longitude) * metersPerDegLng;
+    final by = (b.latitude - point.latitude) * metersPerDegLat;
+    final dx = bx - ax;
+    final dy = by - ay;
+    final lenSq = dx * dx + dy * dy;
+    final t = lenSq > 1e-9
+        ? ((-(ax * dx + ay * dy)) / lenSq).clamp(0.0, 1.0)
+        : 0.0;
+    final px = ax + t * dx;
+    final py = ay + t * dy;
+    final dist = sqrt(px * px + py * py);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestTraveled = cumBefore + t * segLengths[i];
+    }
+    cumBefore += segLengths[i];
+  }
+
+  final effectiveTotal = totalDistanceMeters > 0
+      ? totalDistanceMeters
+      : polyTotal;
+  final progress = polyTotal > 0
+      ? (bestTraveled / polyTotal).clamp(0.0, 1.0)
+      : 0.0;
+  final remainingDist = max(0.0, effectiveTotal * (1.0 - progress));
+  final remainingDur = totalDurationSeconds > 0
+      ? max(0.0, totalDurationSeconds * (1.0 - progress))
+      : 0.0;
+
+  return RouteProgressMetrics(
+    distanceFromRouteMeters: bestDist,
+    remainingDistanceMeters: remainingDist,
+    remainingDurationSeconds: remainingDur,
+    progressFraction: progress,
+  );
+}
+
+/// Compute minimum distance in meters from [point] to [polyline] segments.
 double minDistanceToPolylineMeters(
   RoutePoint point,
   List<RoutePoint> polyline,
 ) {
   if (polyline.isEmpty) return double.infinity;
-  var best = double.infinity;
-  for (final v in polyline) {
-    final d = haversineDistanceMeters(
+  if (polyline.length == 1) {
+    return haversineDistanceMeters(
       point.latitude,
       point.longitude,
-      v.latitude,
-      v.longitude,
+      polyline.first.latitude,
+      polyline.first.longitude,
     );
-    if (d < best) best = d;
   }
-  return best;
+  return projectLocationOntoRoute(
+    point,
+    polyline,
+    totalDistanceMeters: 0,
+    totalDurationSeconds: 0,
+  ).distanceFromRouteMeters;
 }
 
 @immutable
@@ -45,6 +156,12 @@ class JourneyControllerState {
     this.errorMessage,
     this.offRouteDetected = false,
     this.arrivedStopNotice,
+    this.remainingDistanceMeters,
+    this.remainingDurationSeconds,
+    this.estimatedArrivalTime,
+    this.progressFraction = 0.0,
+    this.currentSpeedKmh,
+    this.destinationReached = false,
   });
 
   final JourneyState? journey;
@@ -57,8 +174,29 @@ class JourneyControllerState {
   final String? errorMessage;
   final bool offRouteDetected;
   final String? arrivedStopNotice;
+  final double? remainingDistanceMeters;
+  final double? remainingDurationSeconds;
+  final DateTime? estimatedArrivalTime;
+  final double progressFraction;
+  final double? currentSpeedKmh;
+  final bool destinationReached;
 
   bool get isActive => journey != null && journey!.isActive;
+
+  NavigationStatus get navigationStatus {
+    if (!isActive) return NavigationStatus.noDestination;
+    if (destinationReached) return NavigationStatus.destinationReached;
+    if (isLoading) return NavigationStatus.calculating;
+    if (isRerouting) return NavigationStatus.recalculating;
+    if (routePlan == null || !routePlan!.hasUsableGeometry) {
+      return NavigationStatus.routeUnavailable;
+    }
+    if (progressFraction > 0.01 ||
+        (currentSpeedKmh != null && currentSpeedKmh! > 1.0)) {
+      return NavigationStatus.navigating;
+    }
+    return NavigationStatus.routeAvailable;
+  }
 
   RouteStep? get currentStep {
     final steps = routePlan?.steps ?? const [];
@@ -83,6 +221,14 @@ class JourneyControllerState {
     bool? offRouteDetected,
     String? arrivedStopNotice,
     bool clearArrivedStopNotice = false,
+    double? remainingDistanceMeters,
+    bool clearRemainingMetrics = false,
+    double? remainingDurationSeconds,
+    DateTime? estimatedArrivalTime,
+    double? progressFraction,
+    double? currentSpeedKmh,
+    bool clearSpeed = false,
+    bool? destinationReached,
   }) {
     return JourneyControllerState(
       journey: clearJourney ? null : (journey ?? this.journey),
@@ -99,6 +245,22 @@ class JourneyControllerState {
       arrivedStopNotice: clearArrivedStopNotice
           ? null
           : (arrivedStopNotice ?? this.arrivedStopNotice),
+      remainingDistanceMeters: clearRemainingMetrics
+          ? null
+          : (remainingDistanceMeters ?? this.remainingDistanceMeters),
+      remainingDurationSeconds: clearRemainingMetrics
+          ? null
+          : (remainingDurationSeconds ?? this.remainingDurationSeconds),
+      estimatedArrivalTime: clearRemainingMetrics
+          ? null
+          : (estimatedArrivalTime ?? this.estimatedArrivalTime),
+      progressFraction: clearRemainingMetrics
+          ? 0.0
+          : (progressFraction ?? this.progressFraction),
+      currentSpeedKmh: clearSpeed
+          ? null
+          : (currentSpeedKmh ?? this.currentSpeedKmh),
+      destinationReached: destinationReached ?? this.destinationReached,
     );
   }
 }
@@ -110,6 +272,7 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
     DateTime Function()? clock,
     this.offRouteThresholdMeters = 120.0,
     this.stopArrivalRadiusMeters = 80.0,
+    this.destinationArrivalRadiusMeters = 60.0,
     this.rerouteCooldown = const Duration(seconds: 30),
   }) : _clock = clock ?? DateTime.now,
        super(const JourneyControllerState());
@@ -119,22 +282,72 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
   final DateTime Function() _clock;
   final double offRouteThresholdMeters;
   final double stopArrivalRadiusMeters;
+  final double destinationArrivalRadiusMeters;
   final Duration rerouteCooldown;
   static const _logger = AppLogger('Journey');
 
   DateTime? _lastRerouteAt;
+
+  JourneyControllerState _withInitialRouteMetrics(
+    JourneyControllerState base,
+    RoutePlan? route, {
+    double? speedKmh,
+  }) {
+    if (route == null) return base;
+    final now = _clock();
+    return base.copyWith(
+      routePlan: route,
+      remainingDistanceMeters: route.distanceMeters,
+      remainingDurationSeconds: route.durationSeconds,
+      estimatedArrivalTime: route.durationSeconds > 0
+          ? now.add(Duration(seconds: route.durationSeconds.round()))
+          : null,
+      progressFraction: 0.0,
+      currentSpeedKmh: speedKmh,
+      clearSpeed: speedKmh == null,
+      destinationReached: false,
+    );
+  }
+
+  /// Syncs a valid route already computed by [DestinationNotifier] if the
+  /// active journey does not yet have a usable route.
+  void syncRouteFromDestination(RoutePlan route) {
+    if (!state.isActive || !route.hasUsableGeometry) return;
+    if (state.routePlan != null && state.routePlan!.hasUsableGeometry) return;
+    state = _withInitialRouteMetrics(
+      state.copyWith(
+        clearError: true,
+        limitedMode: false,
+        clearLimitedReason: true,
+      ),
+      route,
+      speedKmh: state.currentSpeedKmh,
+    );
+  }
 
   Future<void> startJourney({
     required UserLocation origin,
     required JourneyDestination destination,
     String mode = 'destination',
   }) async {
+    if (!origin.isValidCoordinate || !destination.location.isValidCoordinate) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: 'Invalid origin or destination coordinates.',
+      );
+      return;
+    }
+
     state = state.copyWith(
       isLoading: true,
       clearError: true,
       clearArrivedStopNotice: true,
+      clearRemainingMetrics: true,
       offRouteDetected: false,
+      destinationReached: false,
       currentStepIndex: 0,
+      currentSpeedKmh: origin.reliableSpeedKmh,
+      clearSpeed: origin.reliableSpeedKmh == null,
     );
     try {
       final res = await _repository.startJourney(
@@ -146,13 +359,17 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
         mode: mode,
       );
       if (!mounted) return;
-      state = state.copyWith(
-        journey: res.journey,
-        routePlan: res.route ?? state.routePlan,
-        isLoading: false,
-        limitedMode: res.limitedMode,
-        limitedReason: res.limitedReason,
-        clearLimitedReason: !res.limitedMode,
+      final effectiveRoute = res.route ?? state.routePlan;
+      state = _withInitialRouteMetrics(
+        state.copyWith(
+          journey: res.journey,
+          isLoading: false,
+          limitedMode: res.limitedMode,
+          limitedReason: res.limitedReason,
+          clearLimitedReason: !res.limitedMode,
+        ),
+        effectiveRoute,
+        speedKmh: origin.reliableSpeedKmh,
       );
     } on AppException catch (e) {
       _logger.warning('Start journey failed: ${e.code}');
@@ -165,6 +382,19 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
         errorMessage: 'Could not start journey.',
       );
     }
+  }
+
+  Future<void> retryRoute(UserLocation currentLocation) async {
+    final active = state.journey;
+    if (active == null || !active.isActive) return;
+    if (!currentLocation.isValidCoordinate) return;
+    await _reroute(
+      active.journeyId,
+      RoutePoint(
+        latitude: currentLocation.latitude,
+        longitude: currentLocation.longitude,
+      ),
+    );
   }
 
   /// Rule 5: Adding a recommendation during an active journey adds it as an
@@ -207,15 +437,18 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
         ),
       );
       if (!mounted) return;
-      state = state.copyWith(
-        journey: res.journey,
-        // Rule 5: preserve last valid route if new routing failed/limited.
-        routePlan: res.route ?? state.routePlan,
-        currentStepIndex: 0,
-        isRerouting: false,
-        limitedMode: res.limitedMode,
-        limitedReason: res.limitedReason,
-        clearLimitedReason: !res.limitedMode,
+      final effectiveRoute = res.route ?? state.routePlan;
+      state = _withInitialRouteMetrics(
+        state.copyWith(
+          journey: res.journey,
+          currentStepIndex: 0,
+          isRerouting: false,
+          limitedMode: res.limitedMode,
+          limitedReason: res.limitedReason,
+          clearLimitedReason: !res.limitedMode,
+        ),
+        effectiveRoute,
+        speedKmh: currentLocation.reliableSpeedKmh,
       );
     } on AppException catch (e) {
       if (!mounted) return;
@@ -247,14 +480,18 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
         ),
       );
       if (!mounted) return;
-      state = state.copyWith(
-        journey: res.journey,
-        routePlan: res.route ?? state.routePlan,
-        currentStepIndex: 0,
-        isRerouting: false,
-        limitedMode: res.limitedMode,
-        limitedReason: res.limitedReason,
-        clearLimitedReason: !res.limitedMode,
+      final effectiveRoute = res.route ?? state.routePlan;
+      state = _withInitialRouteMetrics(
+        state.copyWith(
+          journey: res.journey,
+          currentStepIndex: 0,
+          isRerouting: false,
+          limitedMode: res.limitedMode,
+          limitedReason: res.limitedReason,
+          clearLimitedReason: !res.limitedMode,
+        ),
+        effectiveRoute,
+        speedKmh: currentLocation.reliableSpeedKmh,
       );
     } on AppException catch (e) {
       if (!mounted) return;
@@ -280,14 +517,18 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
         ),
       );
       if (!mounted) return;
-      state = state.copyWith(
-        journey: res.journey,
-        routePlan: res.route ?? state.routePlan,
-        currentStepIndex: 0,
-        isRerouting: false,
-        limitedMode: res.limitedMode,
-        limitedReason: res.limitedReason,
-        clearLimitedReason: !res.limitedMode,
+      final effectiveRoute = res.route ?? state.routePlan;
+      state = _withInitialRouteMetrics(
+        state.copyWith(
+          journey: res.journey,
+          currentStepIndex: 0,
+          isRerouting: false,
+          limitedMode: res.limitedMode,
+          limitedReason: res.limitedReason,
+          clearLimitedReason: !res.limitedMode,
+        ),
+        effectiveRoute,
+        speedKmh: currentLocation.reliableSpeedKmh,
       );
     } on AppException catch (e) {
       if (!mounted) return;
@@ -300,12 +541,14 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
     final route = state.routePlan;
     if (active == null || !active.isActive) return;
 
+    final speedKmh = location.reliableSpeedKmh;
     final userPt = RoutePoint(
       latitude: location.latitude,
       longitude: location.longitude,
     );
 
     // 1. Check arrival proximity to active intermediate stop.
+    String? arrivedNotice = state.arrivedStopNotice;
     if (active.hasIntermediateTarget && active.activeTarget != null) {
       final distToStop = haversineDistanceMeters(
         location.latitude,
@@ -314,29 +557,79 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
         active.activeTarget!.location.longitude,
       );
       if (distToStop <= stopArrivalRadiusMeters) {
-        state = state.copyWith(
-          arrivedStopNotice:
-              'Arrived near ${active.activeTarget!.name}. Mark stop done to continue to ${active.originalDestination.name}.',
-        );
+        arrivedNotice =
+            'Arrived near ${active.activeTarget!.name}. Mark stop done to continue to ${active.originalDestination.name}.';
       }
     }
 
-    // 2. Check off-route deviation (> threshold) and trigger debounced reroute.
-    if (route != null && route.geometryPoints.length >= 2) {
-      final offDist = minDistanceToPolylineMeters(userPt, route.geometryPoints);
-      if (offDist > offRouteThresholdMeters) {
-        final now = _clock();
+    // 2. Check final destination arrival (only when no pending intermediate stops).
+    final distToFinal = haversineDistanceMeters(
+      location.latitude,
+      location.longitude,
+      active.originalDestination.location.latitude,
+      active.originalDestination.location.longitude,
+    );
+    final reachedFinal =
+        !active.hasIntermediateTarget &&
+        distToFinal <= destinationArrivalRadiusMeters;
+
+    if (reachedFinal) {
+      state = state.copyWith(
+        destinationReached: true,
+        remainingDistanceMeters: 0.0,
+        remainingDurationSeconds: 0.0,
+        estimatedArrivalTime: _clock(),
+        progressFraction: 1.0,
+        currentSpeedKmh: speedKmh,
+        clearSpeed: speedKmh == null,
+        offRouteDetected: false,
+        arrivedStopNotice: arrivedNotice,
+      );
+      return;
+    }
+
+    // 3. Project onto route polyline for live remaining distance, ETA, progress & off-route.
+    if (route != null && route.hasUsableGeometry) {
+      final metrics = projectLocationOntoRoute(
+        userPt,
+        route.validGeometryPoints,
+        totalDistanceMeters: route.distanceMeters,
+        totalDurationSeconds: route.durationSeconds,
+      );
+      final now = _clock();
+      final eta = metrics.remainingDurationSeconds > 0
+          ? now.add(Duration(seconds: metrics.remainingDurationSeconds.round()))
+          : null;
+
+      final isOffRoute =
+          metrics.distanceFromRouteMeters > offRouteThresholdMeters;
+
+      state = state.copyWith(
+        remainingDistanceMeters: metrics.remainingDistanceMeters,
+        remainingDurationSeconds: metrics.remainingDurationSeconds,
+        estimatedArrivalTime: eta,
+        progressFraction: metrics.progressFraction,
+        currentSpeedKmh: speedKmh,
+        clearSpeed: speedKmh == null,
+        offRouteDetected: isOffRoute,
+        arrivedStopNotice: arrivedNotice,
+      );
+
+      if (isOffRoute) {
         final canReroute =
             _lastRerouteAt == null ||
             now.difference(_lastRerouteAt!) >= rerouteCooldown;
-        state = state.copyWith(offRouteDetected: true);
         if (canReroute && !state.isRerouting) {
           _lastRerouteAt = now;
           await _reroute(active.journeyId, userPt);
         }
-      } else if (state.offRouteDetected) {
-        state = state.copyWith(offRouteDetected: false);
       }
+    } else {
+      state = state.copyWith(
+        currentSpeedKmh: speedKmh,
+        clearSpeed: speedKmh == null,
+        arrivedStopNotice: arrivedNotice,
+      );
     }
   }
 
@@ -349,15 +642,19 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       );
       if (!mounted) return;
       // Rule 5: Preserve last valid route on failed/limited reroute!
-      state = state.copyWith(
-        journey: res.journey,
-        routePlan: res.route ?? state.routePlan,
-        currentStepIndex: 0,
-        isRerouting: false,
-        offRouteDetected: false,
-        limitedMode: res.limitedMode,
-        limitedReason: res.limitedReason,
-        clearLimitedReason: !res.limitedMode,
+      final effectiveRoute = res.route ?? state.routePlan;
+      state = _withInitialRouteMetrics(
+        state.copyWith(
+          journey: res.journey,
+          currentStepIndex: 0,
+          isRerouting: false,
+          offRouteDetected: false,
+          limitedMode: res.limitedMode,
+          limitedReason: res.limitedReason,
+          clearLimitedReason: !res.limitedMode,
+        ),
+        effectiveRoute,
+        speedKmh: state.currentSpeedKmh,
       );
     } on AppException catch (e) {
       if (!mounted) return;

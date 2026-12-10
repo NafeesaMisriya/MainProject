@@ -297,9 +297,29 @@ class ExploreNotifier extends StateNotifier<ExploreState> {
       );
       if (!mounted) return;
 
-      final mergedItems = isMore
-          ? _mergeWithoutDuplicates(state.items, feed.recommendations)
-          : feed.recommendations;
+      // Preserve last-known-good or cached items when backend returns an empty
+      // limited-mode (e.g. user_quota) response instead of wiping the feed.
+      List<RecommendationItem> mergedItems;
+      var usedCachedFallback = false;
+      if (feed.limitedMode && feed.recommendations.isEmpty) {
+        if (state.items.isNotEmpty) {
+          mergedItems = state.items;
+          usedCachedFallback = true;
+        } else {
+          final cached = await _repository.loadLastGoodFeed();
+          if (!mounted) return;
+          if (cached != null && cached.recommendations.isNotEmpty) {
+            mergedItems = cached.recommendations;
+            usedCachedFallback = true;
+          } else {
+            mergedItems = const [];
+          }
+        }
+      } else {
+        mergedItems = isMore
+            ? _mergeWithoutDuplicates(state.items, feed.recommendations)
+            : feed.recommendations;
+      }
 
       state = state.copyWith(
         items: mergedItems,
@@ -308,7 +328,7 @@ class ExploreNotifier extends StateNotifier<ExploreState> {
         limitedMode: feed.limitedMode,
         limitedReason: feed.limitedReason,
         clearLimitedReason: !feed.limitedMode,
-        isOfflineFallback: false,
+        isOfflineFallback: usedCachedFallback && state.isOfflineFallback,
         clearError: true,
         providerUsed: feed.providerUsed,
         attribution: feed.attribution,

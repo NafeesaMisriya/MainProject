@@ -30,6 +30,7 @@ def _get_service(request: Request) -> JourneyService:
     return JourneyService(
         registry=request.app.state.providers,
         budget=request.app.state.budget,
+        cache=request.app.state.cache,
     )
 
 

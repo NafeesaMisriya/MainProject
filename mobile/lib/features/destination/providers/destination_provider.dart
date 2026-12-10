@@ -202,6 +202,13 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
     UserLocation currentLocation,
     UserPreferences preferences,
   ) async {
+    if (!currentLocation.isValidCoordinate ||
+        !destination.location.isValidCoordinate) {
+      state = state.copyWith(
+        errorMessage: 'Invalid origin or destination coordinates.',
+      );
+      return;
+    }
     _latestLocation = currentLocation;
     _latestPreferences = preferences;
     state = state.copyWith(

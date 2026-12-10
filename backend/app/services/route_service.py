@@ -81,6 +81,21 @@ class CorridorDiscoveryResult:
     limited_reason: str | None = None
 
 
+def build_route_cache_key(
+    origin: GeoPoint,
+    destination: GeoPoint,
+    intermediates: list[GeoPoint] | None = None,
+) -> str:
+    """Build deterministic geohash-bucketed cache key shared by Route & Journey services."""
+    o_gh = encode_geohash(origin.latitude, origin.longitude, precision=6)
+    d_gh = encode_geohash(destination.latitude, destination.longitude, precision=6)
+    mid_gh = ",".join(
+        encode_geohash(p.latitude, p.longitude, precision=6)
+        for p in (intermediates or [])
+    )
+    return f"route:{o_gh}:{mid_gh}:{d_gh}"
+
+
 class RouteDiscoveryService:
     """Computes routes, samples bounded corridor points, and calculates top-K detours."""
 
@@ -108,13 +123,7 @@ class RouteDiscoveryService:
         consume_user_quota: bool = True,
     ) -> tuple[RoutePlan | None, str | None]:
         """Compute a route with TTL caching and budget guards. Returns (route, error_reason)."""
-        o_gh = encode_geohash(origin.latitude, origin.longitude, precision=6)
-        d_gh = encode_geohash(destination.latitude, destination.longitude, precision=6)
-        mid_gh = ",".join(
-            encode_geohash(p.latitude, p.longitude, precision=6)
-            for p in (intermediates or [])
-        )
-        cache_key = f"route:{o_gh}:{mid_gh}:{d_gh}"
+        cache_key = build_route_cache_key(origin, destination, intermediates)
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached, None
@@ -201,8 +210,9 @@ class RouteDiscoveryService:
                 categories=categories,
                 user_key=user_key,
                 user_tier=user_tier,
-                # Avoid charging multiple user explore slots for one route request
-                debug_override=debug_override or idx > 0,
+                debug_override=debug_override,
+                # Charge at most 1 user explore slot for the entire corridor request
+                consume_user_quota=(idx == 0),
                 limit=15,
             )
             places_provider_used = disc.provider_used

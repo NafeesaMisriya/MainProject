@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.budget import RequestBudgetGuard
+from app.core.cache import TTLCache
 from app.models.journey import Journey, JourneyStop
 from app.schemas.common import GeoPoint
 from app.schemas.journey import (
@@ -30,6 +31,7 @@ from app.services.providers.base import (
     ProviderQuotaExceededError,
 )
 from app.services.providers.registry import ProviderRegistry
+from app.services.route_service import build_route_cache_key
 
 logger = logging.getLogger("routewise.journey")
 
@@ -131,9 +133,11 @@ class JourneyService:
         *,
         registry: ProviderRegistry,
         budget: RequestBudgetGuard,
+        cache: TTLCache | None = None,
     ) -> None:
         self._registry = registry
         self._budget = budget
+        self._cache = cache
 
     async def _load_journey(
         self,
@@ -171,6 +175,26 @@ class JourneyService:
         last_valid = _deserialize_route(journey.route_polyline)
         routing = self._registry.routing
 
+        ordered_remaining = [
+            GeoPoint(latitude=s.latitude, longitude=s.longitude)
+            for s in sorted(journey.stops, key=lambda x: x.sequence)
+            if s.status in ("active", "pending")
+        ]
+        destination = GeoPoint(
+            latitude=journey.original_destination_lat,
+            longitude=journey.original_destination_lng,
+        )
+        cache_key = build_route_cache_key(
+            origin=origin,
+            destination=destination,
+            intermediates=ordered_remaining or None,
+        )
+        if self._cache is not None:
+            cached_plan = self._cache.get(cache_key)
+            if cached_plan is not None:
+                journey.route_polyline = _serialize_route(cached_plan)
+                return cached_plan, False, None
+
         user_decision = self._budget.check_and_consume_user_quota(
             user_key=user_id,
             tier=user_tier,
@@ -184,21 +208,14 @@ class JourneyService:
         if not prov_decision.allowed:
             return last_valid, True, prov_decision.reason or "provider_budget"
 
-        ordered_remaining = [
-            GeoPoint(latitude=s.latitude, longitude=s.longitude)
-            for s in sorted(journey.stops, key=lambda x: x.sequence)
-            if s.status in ("active", "pending")
-        ]
-        destination = GeoPoint(
-            latitude=journey.original_destination_lat,
-            longitude=journey.original_destination_lng,
-        )
         try:
             plan = await routing.compute_route(
                 origin=origin,
                 destination=destination,
                 intermediates=ordered_remaining or None,
             )
+            if self._cache is not None:
+                self._cache.set(cache_key, plan)
             journey.route_polyline = _serialize_route(plan)
             return plan, False, None
         except ProviderConfigError:

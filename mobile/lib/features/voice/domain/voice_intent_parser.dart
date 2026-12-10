@@ -13,6 +13,8 @@ enum VoiceIntentType {
   completeStop,
   openInMaps,
   stopSpeaking,
+  muteVoice,
+  unmuteVoice,
   unknown,
 }
 
@@ -114,7 +116,24 @@ class VoiceIntentParser {
     final ordinal = _extractOrdinal(normalized);
     final deictic = _hasDeicticReference(normalized);
 
-    // 1. Stop speaking
+    // 1. Mute / unmute voice alerts & stop speaking
+    if (normalized.contains('unmute') ||
+        normalized.contains('enable voice') ||
+        normalized.contains('turn on voice')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.unmuteVoice,
+        rawTranscript: cleaned,
+      );
+    }
+    if (normalized.contains('mute voice') ||
+        normalized.contains('mute alerts') ||
+        normalized.contains('disable voice') ||
+        normalized.contains('turn off voice')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.muteVoice,
+        rawTranscript: cleaned,
+      );
+    }
     if (normalized == 'stop' ||
         normalized == 'quiet' ||
         normalized == 'mute' ||
@@ -183,23 +202,32 @@ class VoiceIntentParser {
       );
     }
 
-    // 6. "Why" / "Tell me about" explanation (AC-08)
+    // 6. "Why" / "Tell me about" / "Tell me more" explanation (AC-08)
     if (normalized == 'why' ||
         normalized.startsWith('why ') ||
         normalized.contains('why did you') ||
         normalized.contains('tell me about') ||
+        normalized.contains('tell me more') ||
+        normalized.contains('more details') ||
         normalized.contains('about the') ||
         normalized.contains('explain')) {
       return ParsedVoiceIntent(
         type: VoiceIntentType.whyPlace,
         rawTranscript: cleaned,
         ordinalIndex: ordinal,
-        usesDeicticReference: deictic,
+        usesDeicticReference:
+            deictic ||
+            normalized.contains('tell me more') ||
+            normalized.contains('more details'),
       );
     }
 
-    // 7. Reset focus filter back to general proactive feed
+    // 7. Reset focus filter / show nearby places back to general proactive feed
     if (normalized.contains('all nearby') ||
+        normalized.contains('show nearby') ||
+        normalized.contains('nearby places') ||
+        normalized.contains('what is nearby') ||
+        normalized.contains('whats nearby') ||
         normalized.contains('clear filter') ||
         normalized.contains('reset filter') ||
         normalized.contains('show everything') ||

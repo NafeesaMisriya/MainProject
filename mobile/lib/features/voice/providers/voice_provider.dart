@@ -17,6 +17,7 @@ class VoiceState {
   const VoiceState({
     this.isListening = false,
     this.isSpeaking = false,
+    this.isMuted = false,
     this.liveTranscript = '',
     this.lastAssistantReply = '',
     this.lastMentionedPlaceId,
@@ -28,6 +29,7 @@ class VoiceState {
 
   final bool isListening;
   final bool isSpeaking;
+  final bool isMuted;
   final String liveTranscript;
   final String lastAssistantReply;
   final String? lastMentionedPlaceId;
@@ -39,6 +41,7 @@ class VoiceState {
   VoiceState copyWith({
     bool? isListening,
     bool? isSpeaking,
+    bool? isMuted,
     String? liveTranscript,
     String? lastAssistantReply,
     String? lastMentionedPlaceId,
@@ -53,6 +56,7 @@ class VoiceState {
     return VoiceState(
       isListening: isListening ?? this.isListening,
       isSpeaking: isSpeaking ?? this.isSpeaking,
+      isMuted: isMuted ?? this.isMuted,
       liveTranscript: liveTranscript ?? this.liveTranscript,
       lastAssistantReply: lastAssistantReply ?? this.lastAssistantReply,
       lastMentionedPlaceId: clearLastMentioned
@@ -113,6 +117,91 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   final VoiceIntentParser parser;
   final DateTime Function() _clock;
   final Duration contextTtl;
+  final Set<String> _announcedPlaceIds = <String>{};
+  DateTime? _lastAutoAnnouncementAt;
+
+  Duration _autoAnnouncementCooldown(String alertFrequency) {
+    switch (alertFrequency.toLowerCase()) {
+      case 'high':
+        return const Duration(seconds: 30);
+      case 'low':
+        return const Duration(seconds: 180);
+      default:
+        return const Duration(seconds: 90);
+    }
+  }
+
+  Future<void> toggleMute() async {
+    final nextMuted = !state.isMuted;
+    if (nextMuted) {
+      await _engine.stopSpeaking();
+    }
+    if (!mounted) return;
+    state = state.copyWith(
+      isMuted: nextMuted,
+      isSpeaking: nextMuted ? false : state.isSpeaking,
+    );
+  }
+
+  /// Automatically announces the top newly eligible recommendation via TTS
+  /// with per-place deduplication, frequency cooldown, mute/settings respect,
+  /// and zero interference with active listening or speech.
+  Future<bool> announceEligibleRecommendation(
+    List<RecommendationItem> items, {
+    bool isDestinationMode = false,
+    double? speedKmh,
+  }) async {
+    if (items.isEmpty) return false;
+    final prefs = _ref.read(preferencesProvider).preferences;
+    if (!prefs.voiceAlertsEnabled || state.isMuted) return false;
+    if (state.isListening || state.isSpeaking) return false;
+
+    final now = _clock();
+    final cooldown = _autoAnnouncementCooldown(prefs.alertFrequency);
+    if (_lastAutoAnnouncementAt != null &&
+        now.difference(_lastAutoAnnouncementAt!) < cooldown) {
+      return false;
+    }
+
+    final candidate = items
+        .where((it) => !_announcedPlaceIds.contains(it.place.placeId))
+        .firstOrNull;
+    if (candidate == null) return false;
+
+    _announcedPlaceIds.add(candidate.place.placeId);
+    _lastAutoAnnouncementAt = now;
+
+    final place = candidate.place;
+    final cat = place.category.replaceAll('_', ' ');
+    final distOrDetour =
+        candidate.detourPreviewLabel ?? place.formattedDistance;
+    final isDriving = speedKmh != null && speedKmh >= 20.0;
+    final message = isDriving
+        ? '${isDestinationMode ? 'Along your route' : 'Nearby'}: ${place.name}, $distOrDetour.'
+        : '${isDestinationMode ? 'Recommended along your route' : 'Recommended nearby'}: ${place.name}, $cat, $distOrDetour.'
+              '${candidate.reasons.isNotEmpty ? ' ${candidate.reasons.first}.' : ''}';
+
+    await _reply(message, mentionedPlaceId: place.placeId);
+    return true;
+  }
+
+  /// Speaks a concise summary when the user taps a recommendation card.
+  Future<void> announceSelectedPlace(RecommendationItem item) async {
+    final prefs = _ref.read(preferencesProvider).preferences;
+    if (!prefs.voiceAlertsEnabled || state.isMuted || state.isListening) {
+      return;
+    }
+    if (state.isSpeaking) {
+      await _engine.stopSpeaking();
+    }
+    final place = item.place;
+    final distOrDetour = item.detourPreviewLabel ?? place.formattedDistance;
+    final reason = item.reasons.isNotEmpty ? ' ${item.reasons.first}.' : '';
+    await _reply(
+      '${place.name}, ${place.category.replaceAll('_', ' ')}, $distOrDetour.$reason',
+      mentionedPlaceId: place.placeId,
+    );
+  }
 
   Future<void> toggleListening() async {
     if (state.isListening) {
@@ -166,7 +255,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         .read(preferencesProvider)
         .preferences
         .voiceAlertsEnabled;
-    if (voiceEnabled && message.trim().isNotEmpty) {
+    if (voiceEnabled && !state.isMuted && message.trim().isNotEmpty) {
       state = state.copyWith(isSpeaking: true);
       final ok = await _engine.speak(message);
       if (!ok && mounted) {
@@ -297,6 +386,19 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       case VoiceIntentType.stopSpeaking:
         await stopSpeaking();
         state = state.copyWith(lastAssistantReply: 'Stopped speaking.');
+        return;
+
+      case VoiceIntentType.muteVoice:
+        await stopSpeaking();
+        state = state.copyWith(
+          isMuted: true,
+          lastAssistantReply: 'Voice announcements muted.',
+        );
+        return;
+
+      case VoiceIntentType.unmuteVoice:
+        state = state.copyWith(isMuted: false);
+        await _reply('Voice announcements unmuted.');
         return;
 
       case VoiceIntentType.repeatLast:
