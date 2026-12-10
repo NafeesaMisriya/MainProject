@@ -124,7 +124,7 @@ def test_route_engine_strictly_enforces_saved_interests_without_manual_category(
     candidates = [
         _place("r1", "Spice Kitchen", "restaurant", 1100.0),
         _place("r2", "Highway Petrol", "fuel", 900.0),
-        _place("r3", "Hill Viewpoint", "tourist_attraction", 2500.0),
+        _place("r3", "Hill Viewpoint", "tourist_attraction", 1800.0),
         _place("r4", "Random Shop", "other", 500.0),
     ]
 
@@ -383,3 +383,76 @@ def test_chainage_handles_curved_route_and_gps_tolerance_boundaries() -> None:
     assert is_place_ahead_on_route(
         ahead_leg2, curved_route, user_location=live_gps
     ) is True
+
+
+def test_dietary_and_budget_are_enforced_as_eligibility_filters() -> None:
+    engine = RecommendationEngine()
+
+    veg_budget_prefs = UserPreferencesSchema(
+        categories=["restaurant", "fuel"],
+        preferred_radius_meters=3000,
+        price_preference="budget",
+        dietary_preferences=["vegetarian"],
+    )
+
+    veg_cheap = _place("r_veg_cheap", "Pure Veg Tiffin", "restaurant", 400.0).model_copy(
+        update={"price_level": 1}
+    )
+    veg_expensive = _place(
+        "r_veg_exp", "Pure Veg Luxury Dining", "restaurant", 300.0
+    ).model_copy(update={"price_level": 3})
+    non_veg_cheap = _place(
+        "r_steak", "Highway Steakhouse & BBQ", "restaurant", 250.0
+    ).model_copy(update={"price_level": 1})
+    fuel_station = _place("f_1", "IndianOil Fuel", "fuel", 350.0)
+
+    scored = engine.score_explore_candidates(
+        candidates=[veg_cheap, veg_expensive, non_veg_cheap, fuel_station],
+        preferences=veg_budget_prefs,
+        radius_meters=3000,
+    )
+    ids = {item.place.place_id for item in scored}
+    # Expensive veg rejected by budget, steakhouse rejected by vegetarian, fuel unaffected
+    assert ids == {"r_veg_cheap", "f_1"}
+
+
+@pytest.mark.asyncio
+async def test_different_user_radii_and_starting_gps_focus_exclude_distant_destination_places() -> None:
+    # 10 km straight route east from Kothamangalam
+    route = [
+        GeoPoint(latitude=10.06, longitude=76.600 + (i * 0.010)) for i in range(10)
+    ]
+    start_gps = route[0]
+    destination = route[-1]
+
+    near_start = _place("p_start", "Start Corner Cafe", "cafe", lat=10.060, lng=76.603)  # ~330 m
+    mid_route = _place("p_mid", "Midway Cafe", "cafe", lat=10.060, lng=76.625)  # ~2.7 km
+    near_dest = _place("p_dest", "Destination Cafe", "cafe", lat=10.060, lng=76.688)  # ~9.6 km
+
+    # User A configured 1500 m radius -> only near_start is eligible
+    service_a, _ = _make_route_service([near_start, mid_route, near_dest])
+    res_a = await service_a.discover_along_route(
+        origin=start_gps,
+        destination=destination,
+        categories=["cafe"],
+        user_key="user-a",
+        route_geometry=route,
+        route_id="r1",
+        exclude_passed=True,
+        corridor_radius_meters=1500,
+    )
+    assert [p.place_id for p in res_a.places] == ["p_start"]
+
+    # User B configured 4000 m radius -> near_start and mid_route eligible, near_dest still excluded
+    service_b, _ = _make_route_service([near_start, mid_route, near_dest])
+    res_b = await service_b.discover_along_route(
+        origin=start_gps,
+        destination=destination,
+        categories=["cafe"],
+        user_key="user-b",
+        route_geometry=route,
+        route_id="r1",
+        exclude_passed=True,
+        corridor_radius_meters=4000,
+    )
+    assert {p.place_id for p in res_b.places} == {"p_start", "p_mid"}

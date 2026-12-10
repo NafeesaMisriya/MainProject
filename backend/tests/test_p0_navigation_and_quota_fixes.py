@@ -571,7 +571,7 @@ def test_remaining_route_slicing_excludes_passed_places_and_ranks_dietary_prefer
         category="restaurant",
         categories=["catering.restaurant", "diet.vegetarian"],
         location=ahead_place,
-        distance_meters=5000.0,
+        distance_meters=1500.0,
         price_level=1,
         attribution="Geoapify",
     )
@@ -582,7 +582,7 @@ def test_remaining_route_slicing_excludes_passed_places_and_ranks_dietary_prefer
         category="shopping",
         categories=["commercial.shopping_mall"],
         location=ahead_place,
-        distance_meters=5000.0,
+        distance_meters=1500.0,
         rating=4.9,
         review_count=1500,
         attribution="Geoapify",

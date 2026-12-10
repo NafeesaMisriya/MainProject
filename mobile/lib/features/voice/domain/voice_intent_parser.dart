@@ -21,6 +21,8 @@ enum VoiceIntentType {
   leastDetour,
   askDetourOrDistance,
   endSession,
+  resumeListening,
+  dismissPlace,
   help,
   skipStop,
   completeStop,
@@ -145,13 +147,15 @@ class VoiceIntentParser {
     final ordinal = _extractOrdinal(normalized);
     final deictic = _hasDeicticReference(normalized);
 
-    // 1. Goodbye / end voice session & mute/unmute/stop speaking
+    // 1. Goodbye / stop listening / resume listening & mute/unmute/stop speaking
     if (normalized == 'goodbye' ||
         normalized == 'bye' ||
         normalized.contains('goodbye') ||
         normalized.contains('bye bye') ||
         normalized.contains('end session') ||
         normalized.contains('close voice') ||
+        normalized.contains('stop listening') ||
+        normalized.contains('pause listening') ||
         normalized == 'that s all' ||
         normalized == 'thats all' ||
         normalized == 'i m done' ||
@@ -159,6 +163,45 @@ class VoiceIntentParser {
       return ParsedVoiceIntent(
         type: VoiceIntentType.endSession,
         rawTranscript: cleaned,
+      );
+    }
+    if (normalized.contains('resume listening') ||
+        normalized.contains('start listening')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.resumeListening,
+        rawTranscript: cleaned,
+      );
+    }
+    if (normalized.contains('skip this place') ||
+        normalized.contains('skip that place') ||
+        normalized.contains('dismiss this place') ||
+        normalized.contains('dismiss that place') ||
+        normalized.contains('not interested')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.dismissPlace,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: true,
+      );
+    }
+    if (normalized.contains('tell me about') ||
+        normalized == 'tell me more' ||
+        normalized.contains('details about this place') ||
+        normalized.contains('about this place')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.whyPlace,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: ordinal == null ? true : deictic,
+      );
+    }
+    if (normalized.contains('how far is the next recommendation') ||
+        normalized.contains('next recommendation')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.askDetourOrDistance,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal ?? 0,
+        usesDeicticReference: deictic,
       );
     }
     if (normalized.contains('unmute') ||

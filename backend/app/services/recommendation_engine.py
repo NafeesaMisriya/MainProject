@@ -75,6 +75,107 @@ def _format_distance_label(distance_meters: float | None) -> str | None:
     return f"~{distance_meters / 1000.0:.1f} km away (straight-line)"
 
 
+_FOOD_CATEGORIES = {"restaurant", "cafe", "special_food", "fast_food"}
+_NON_VEG_CONTRADICTIONS = (
+    "non-veg",
+    "non veg",
+    "nonveg",
+    "steakhouse",
+    "steak",
+    "butcher",
+    "seafood",
+    "chicken",
+    "beef",
+    "pork",
+    "mutton",
+    "fish",
+    "bbq",
+)
+
+
+def _dietary_tokens(diet: str) -> list[str]:
+    tokens = [diet]
+    if diet == "vegetarian":
+        tokens.extend(["veg", "pure veg"])
+    return tokens
+
+
+def _matches_dietary_tags(place: CanonicalPlace, dietary: list[str]) -> bool:
+    searchable = " ".join([place.name.lower(), *(c.lower() for c in place.categories)])
+    for diet in dietary:
+        if any(tok in searchable for tok in _dietary_tokens(diet)):
+            return True
+    return False
+
+
+def _has_dietary_contradiction(place: CanonicalPlace, dietary: list[str]) -> bool:
+    plant_based = {"vegetarian", "vegan", "jain"}
+    if not any(d in plant_based for d in dietary):
+        return False
+    searchable = " ".join([place.name.lower(), *(c.lower() for c in place.categories)])
+    if _matches_dietary_tags(place, dietary):
+        # Explicitly labelled veg/vegetarian/vegan/jain takes precedence unless explicitly non-veg.
+        if any(tok in searchable for tok in ("non-veg", "non veg", "nonveg")):
+            return True
+        return False
+    return any(tok in searchable for tok in _NON_VEG_CONTRADICTIONS)
+
+
+def _satisfies_budget(place: CanonicalPlace, preferences: UserPreferencesSchema) -> bool:
+    """Enforce configured budget preference when place price_level is available."""
+    budget = (preferences.price_preference or "").strip().lower()
+    if not budget or budget == "any" or place.price_level is None:
+        return True
+    if budget == "budget":
+        return place.price_level <= 1
+    if budget == "moderate":
+        return place.price_level <= 2
+    if budget == "premium":
+        return place.price_level >= 2
+    return True
+
+
+def _filter_by_dietary_and_budget(
+    candidates: list[CanonicalPlace], preferences: UserPreferencesSchema
+) -> list[CanonicalPlace]:
+    """Enforce configured dietary and budget constraints as eligibility filters."""
+    budget_ok = [p for p in candidates if _satisfies_budget(p, preferences)]
+    dietary = [
+        d.strip().lower()
+        for d in (preferences.dietary_preferences or [])
+        if d and d.strip()
+    ]
+    if not dietary:
+        return budget_ok
+
+    # 1. Remove explicit dietary contradictions on food venues.
+    non_contradicting = [
+        p
+        for p in budget_ok
+        if p.category.strip().lower() not in _FOOD_CATEGORIES
+        or not _has_dietary_contradiction(p, dietary)
+    ]
+
+    # 2. If explicit dietary-matching food venues exist in the candidate pool,
+    # strictly filter food venues to those matching places while keeping non-food categories.
+    food_candidates = [
+        p for p in non_contradicting if p.category.strip().lower() in _FOOD_CATEGORIES
+    ]
+    explicit_food_matches = [
+        p for p in food_candidates if _matches_dietary_tags(p, dietary)
+    ]
+    if not explicit_food_matches:
+        return non_contradicting
+
+    explicit_ids = {p.place_id for p in explicit_food_matches}
+    return [
+        p
+        for p in non_contradicting
+        if p.category.strip().lower() not in _FOOD_CATEGORIES
+        or p.place_id in explicit_ids
+    ]
+
+
 def _dietary_and_budget_bonus(
     place: CanonicalPlace, preferences: UserPreferencesSchema
 ) -> tuple[float, list[str]]:
@@ -174,15 +275,18 @@ class RecommendationEngine:
         else:
             allowed_cats = pref_cats
 
+        eligible_candidates = _filter_by_dietary_and_budget(
+            [
+                p
+                for p in candidates
+                if _matches_allowed_categories(p, allowed_cats)
+                and (p.distance_meters is None or p.distance_meters <= max_radius)
+            ],
+            preferences,
+        )
+
         scored: list[RecommendationItem] = []
-        for place in candidates:
-            if not _matches_allowed_categories(place, allowed_cats):
-                continue
-            if (
-                place.distance_meters is not None
-                and place.distance_meters > max_radius
-            ):
-                continue
+        for place in eligible_candidates:
             cat = place.category.strip().lower()
             reasons: list[str] = []
 
@@ -324,10 +428,19 @@ class RecommendationEngine:
         else:
             allowed_cats = pref_cats
 
+        max_radius = max(1.0, float(preferences.preferred_radius_meters))
+        eligible_candidates = _filter_by_dietary_and_budget(
+            [
+                p
+                for p in candidates
+                if _matches_allowed_categories(p, allowed_cats)
+                and (p.distance_meters is None or p.distance_meters <= max_radius)
+            ],
+            preferences,
+        )
+
         scored: list[RecommendationItem] = []
-        for place in candidates:
-            if not _matches_allowed_categories(place, allowed_cats):
-                continue
+        for place in eligible_candidates:
             cat = place.category.strip().lower()
             reasons: list[str] = []
 
@@ -361,10 +474,11 @@ class RecommendationEngine:
             else:
                 detour_val = 0.5
 
-            # Blend route convenience with proximity ahead of user's current GPS position.
+            # Prioritize proximity to user's live GPS within their preferred radius
+            # while balancing upcoming-route detour convenience.
             if place.distance_meters is not None:
-                user_prox = max(0.0, min(1.0, 1.0 - (place.distance_meters / 50000.0)))
-                route_convenience = (0.75 * detour_val) + (0.25 * user_prox)
+                user_prox = max(0.0, min(1.0, 1.0 - (place.distance_meters / max_radius)))
+                route_convenience = (0.55 * user_prox) + (0.45 * detour_val)
             else:
                 route_convenience = detour_val
 

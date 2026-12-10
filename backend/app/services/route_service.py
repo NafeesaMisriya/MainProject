@@ -495,9 +495,18 @@ class RouteDiscoveryService:
         lateral_corridor_m = float(min(preferred_radius_m, 2000))
         discovery_radius_m = min(preferred_radius_m, 2000)
         lookahead_polyline = slice_lookahead_route(remaining_polyline, lookahead_m)
-        sample_points = sample_corridor_points(
-            lookahead_polyline, max_samples=max_corridor_samples
+        corridor_samples = sample_corridor_points(
+            lookahead_polyline, max_samples=max(1, max_corridor_samples - 1)
         )
+        # Always include the user's live GPS (origin) first so initial recommendations
+        # focus on the starting/current location and combine with upcoming-route stops.
+        sample_points: list[GeoPoint] = []
+        seen_geohashes: set[str] = set()
+        for pt in [origin, *corridor_samples]:
+            gh = encode_geohash(pt.latitude, pt.longitude, precision=6)
+            if gh not in seen_geohashes:
+                seen_geohashes.add(gh)
+                sample_points.append(pt)
 
         all_places: list[CanonicalPlace] = []
         places_provider_used = self._registry.places.name

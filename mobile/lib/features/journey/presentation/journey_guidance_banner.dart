@@ -52,6 +52,7 @@ class JourneyGuidanceBanner extends StatelessWidget {
   const JourneyGuidanceBanner({
     super.key,
     required this.journeyState,
+    this.drivingMode = false,
     this.fallbackRoute,
     this.alternatives = const [],
     this.routeOptions = const RouteOptionsModel(),
@@ -68,6 +69,7 @@ class JourneyGuidanceBanner extends StatelessWidget {
   });
 
   final JourneyControllerState journeyState;
+  final bool drivingMode;
   final RoutePlan? fallbackRoute;
   final List<RoutePlan> alternatives;
   final RouteOptionsModel routeOptions;
@@ -198,23 +200,25 @@ class JourneyGuidanceBanner extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.surface.withValues(
-                                alpha: 0.65,
+                          if (!drivingMode) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
                               ),
-                              borderRadius: BorderRadius.circular(6),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surface.withValues(
+                                  alpha: 0.65,
+                                ),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'Advisory',
+                                style: theme.textTheme.labelSmall,
+                              ),
                             ),
-                            child: Text(
-                              'Advisory',
-                              style: theme.textTheme.labelSmall,
-                            ),
-                          ),
+                          ],
                         ],
                       ),
                       if (journey.hasIntermediateTarget)
@@ -232,22 +236,27 @@ class JourneyGuidanceBanner extends StatelessWidget {
                         Text(
                           maneuverLine,
                           key: const Key('journey_next_maneuver_text'),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onPrimaryContainer,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
+                          style:
+                              (drivingMode
+                                      ? theme.textTheme.titleSmall
+                                      : theme.textTheme.bodySmall)
+                                  ?.copyWith(
+                                    color: theme.colorScheme.onPrimaryContainer,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
-                      Text(
-                        routeSummary,
-                        key: const Key('journey_route_summary_text'),
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onPrimaryContainer,
+                      if (!drivingMode || route == null)
+                        Text(
+                          routeSummary,
+                          key: const Key('journey_route_summary_text'),
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onPrimaryContainer,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
                     ],
                   ),
                 ),
@@ -276,7 +285,8 @@ class JourneyGuidanceBanner extends StatelessWidget {
                 ),
               ),
             ],
-            if (onChangeRouteOptions != null &&
+            if (!drivingMode &&
+                onChangeRouteOptions != null &&
                 !journeyState.destinationReached) ...[
               const SizedBox(height: 6),
               SizedBox(
@@ -326,7 +336,9 @@ class JourneyGuidanceBanner extends StatelessWidget {
                 ),
               ),
             ],
-            if (alternatives.length > 1 && onSelectAlternative != null) ...[
+            if (!drivingMode &&
+                alternatives.length > 1 &&
+                onSelectAlternative != null) ...[
               const SizedBox(height: 6),
               SizedBox(
                 height: 34,
@@ -438,52 +450,61 @@ class JourneyGuidanceBanner extends StatelessWidget {
                 ),
               ),
             ],
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (route == null &&
+            if (!drivingMode ||
+                (route == null &&
                     !journeyState.isLoading &&
                     !journeyState.isRerouting &&
-                    onRetryRoute != null)
-                  FilledButton.tonalIcon(
-                    key: const Key('retry_route_button'),
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
+                    onRetryRoute != null) ||
+                journeyState.isRerouting ||
+                journeyState.isLoading) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (route == null &&
+                      !journeyState.isLoading &&
+                      !journeyState.isRerouting &&
+                      onRetryRoute != null)
+                    FilledButton.tonalIcon(
+                      key: const Key('retry_route_button'),
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
                       ),
+                      onPressed: onRetryRoute,
+                      icon: const Icon(Icons.refresh, size: 14),
+                      label: const Text('Retry route'),
                     ),
-                    onPressed: onRetryRoute,
-                    icon: const Icon(Icons.refresh, size: 14),
-                    label: const Text('Retry route'),
-                  ),
-                TextButton.icon(
-                  key: const Key('open_leg_in_google_maps_button'),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
+                  if (!drivingMode)
+                    TextButton.icon(
+                      key: const Key('open_leg_in_google_maps_button'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                      ),
+                      onPressed: onOpenInGoogleMaps,
+                      icon: const Icon(Icons.open_in_new, size: 14),
+                      label: const Text('External Maps fallback'),
                     ),
-                  ),
-                  onPressed: onOpenInGoogleMaps,
-                  icon: const Icon(Icons.open_in_new, size: 14),
-                  label: const Text('External Maps fallback'),
-                ),
-                if (journeyState.isRerouting ||
-                    journeyState.isLoading ||
-                    isLoadingAlternatives)
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-              ],
-            ),
+                  if (journeyState.isRerouting ||
+                      journeyState.isLoading ||
+                      (!drivingMode && isLoadingAlternatives))
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),

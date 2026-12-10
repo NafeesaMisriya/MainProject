@@ -40,6 +40,7 @@ class VoiceState {
     this.isSpeaking = false,
     this.isMuted = false,
     this.isSessionOpen = false,
+    this.handsFreeSessionActive = false,
     this.continuousHandsFree = true,
     this.inputStatus = VoiceInputStatus.idle,
     this.liveTranscript = '',
@@ -55,6 +56,7 @@ class VoiceState {
   final bool isSpeaking;
   final bool isMuted;
   final bool isSessionOpen;
+  final bool handsFreeSessionActive;
   final bool continuousHandsFree;
   final VoiceInputStatus inputStatus;
   final String liveTranscript;
@@ -76,6 +78,7 @@ class VoiceState {
     bool? isSpeaking,
     bool? isMuted,
     bool? isSessionOpen,
+    bool? handsFreeSessionActive,
     bool? continuousHandsFree,
     VoiceInputStatus? inputStatus,
     String? liveTranscript,
@@ -94,6 +97,8 @@ class VoiceState {
       isSpeaking: isSpeaking ?? this.isSpeaking,
       isMuted: isMuted ?? this.isMuted,
       isSessionOpen: isSessionOpen ?? this.isSessionOpen,
+      handsFreeSessionActive:
+          handsFreeSessionActive ?? this.handsFreeSessionActive,
       continuousHandsFree: continuousHandsFree ?? this.continuousHandsFree,
       inputStatus: inputStatus ?? this.inputStatus,
       liveTranscript: liveTranscript ?? this.liveTranscript,
@@ -203,6 +208,19 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         final isPermError = message.toLowerCase().contains('permission');
         if (isTimeout) {
           _consecutiveTimeouts += 1;
+          // In foreground hands-free driving mode (sheet closed), perform controlled
+          // backoff restarts (up to 2) before transitioning cleanly to paused.
+          if (state.handsFreeSessionActive &&
+              !state.isSessionOpen &&
+              _consecutiveTimeouts <= 2) {
+            state = state.copyWith(
+              isListening: false,
+              inputStatus: VoiceInputStatus.paused,
+              clearError: true,
+            );
+            _scheduleAutoResume(delay: autoResumeDelay * 3);
+            return;
+          }
           final shouldPause = _consecutiveTimeouts >= 2;
           state = state.copyWith(
             isListening: false,
@@ -235,7 +253,9 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       },
       onTtsStateChanged: (speaking) {
         if (!mounted) return;
-        final nextStatus = speaking && state.isSessionOpen
+        final sessionActive =
+            state.isSessionOpen || state.handsFreeSessionActive;
+        final nextStatus = speaking && sessionActive
             ? VoiceInputStatus.speaking
             : (!speaking && state.inputStatus == VoiceInputStatus.speaking
                   ? VoiceInputStatus.recognized
@@ -243,21 +263,10 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         state = state.copyWith(isSpeaking: speaking, inputStatus: nextStatus);
         if (!speaking && _shouldAutoResumeListeningAfterReply) {
           _shouldAutoResumeListeningAfterReply = false;
-          if (state.isSessionOpen &&
-              !state.isMuted &&
+          if (sessionActive &&
               !state.isMicActive &&
               (state.pendingAction != null || state.continuousHandsFree)) {
-            _autoResumeTimer?.cancel();
-            _autoResumeTimer = Timer(autoResumeDelay, () {
-              if (!mounted ||
-                  !state.isSessionOpen ||
-                  state.isMuted ||
-                  state.isSpeaking ||
-                  state.isMicActive) {
-                return;
-              }
-              startListeningSession();
-            });
+            _scheduleAutoResume();
           }
         }
       },
@@ -281,10 +290,26 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     VoiceIntentType.muteVoice,
     VoiceIntentType.unmuteVoice,
     VoiceIntentType.endSession,
+    VoiceIntentType.resumeListening,
     VoiceIntentType.startNavigation,
     VoiceIntentType.nextTurn,
     VoiceIntentType.repeatLast,
   };
+
+  bool _handsFreeExplicitlyStopped = false;
+
+  void _scheduleAutoResume({Duration? delay}) {
+    _autoResumeTimer?.cancel();
+    _autoResumeTimer = Timer(delay ?? autoResumeDelay, () {
+      if (!mounted ||
+          !(state.isSessionOpen || state.handsFreeSessionActive) ||
+          state.isSpeaking ||
+          state.isMicActive) {
+        return;
+      }
+      startListeningSession();
+    });
+  }
 
   void _recordTurn(String role, String text) {
     final trimmed = text.trim();
@@ -349,6 +374,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   String buildRecommendationAnnouncement(
     RecommendationItem item, {
     required bool isDestinationMode,
+    bool askFollowUp = false,
   }) {
     final place = item.place;
     final cat = place.category.replaceAll('_', ' ');
@@ -377,12 +403,15 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     if (item.reasons.isNotEmpty) {
       parts.add(item.reasons.first);
     }
+    if (askFollowUp) {
+      parts.add('Would you like more details or to add it as a stop?');
+    }
     return '${parts.join('. ')}.';
   }
 
   /// Automatically announces the top newly eligible recommendation via TTS
   /// with per-place deduplication, frequency cooldown, mute/settings respect,
-  /// and zero interference with active listening or speech.
+  /// and zero interference with active speech or turn instructions.
   Future<bool> announceEligibleRecommendation(
     List<RecommendationItem> items, {
     bool isDestinationMode = false,
@@ -391,7 +420,13 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     if (items.isEmpty) return false;
     final prefs = _ref.read(preferencesProvider).preferences;
     if (!prefs.voiceAlertsEnabled || state.isMuted) return false;
-    if (state.isMicActive || state.isSpeaking) return false;
+    final canYieldIdleHandsFree =
+        state.handsFreeSessionActive &&
+        !state.isSessionOpen &&
+        state.inputStatus == VoiceInputStatus.listening;
+    if (state.isSpeaking || (state.isMicActive && !canYieldIdleHandsFree)) {
+      return false;
+    }
 
     final now = _clock();
     // Yield to active turn-by-turn navigation prompts for 12 seconds.
@@ -417,6 +452,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     final message = buildRecommendationAnnouncement(
       candidate,
       isDestinationMode: isDestinationMode,
+      askFollowUp: true,
     );
 
     await _reply(message, mentionedPlaceId: candidate.place.placeId);
@@ -510,9 +546,60 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     _lastTurnAnnouncementAt = null;
   }
 
+  /// Starts the default foreground hands-free voice session on app launch
+  /// (only while app is visible and unless the user explicitly stopped listening).
+  Future<void> startDefaultHandsFreeSession() async {
+    if (_handsFreeExplicitlyStopped ||
+        state.handsFreeSessionActive ||
+        state.isSessionOpen ||
+        state.isMicActive) {
+      return;
+    }
+    _sessionToken += 1;
+    _consecutiveTimeouts = 0;
+    state = state.copyWith(
+      handsFreeSessionActive: true,
+      continuousHandsFree: true,
+      clearError: true,
+    );
+    await startListeningSession();
+  }
+
+  /// Explicitly stops the foreground hands-free microphone session until resumed.
+  Future<void> stopHandsFreeSession() async {
+    _handsFreeExplicitlyStopped = true;
+    _sessionToken += 1;
+    _shouldAutoResumeListeningAfterReply = false;
+    _autoResumeTimer?.cancel();
+    _isStartingListening = false;
+    await _engine.stopListening();
+    if (!mounted) return;
+    state = state.copyWith(
+      handsFreeSessionActive: false,
+      isSessionOpen: false,
+      isListening: false,
+      inputStatus: VoiceInputStatus.paused,
+      clearError: true,
+    );
+  }
+
+  /// Resumes the foreground hands-free microphone session after an explicit pause/stop.
+  Future<void> resumeHandsFreeSession() async {
+    _handsFreeExplicitlyStopped = false;
+    _sessionToken += 1;
+    _consecutiveTimeouts = 0;
+    state = state.copyWith(
+      handsFreeSessionActive: true,
+      continuousHandsFree: true,
+      clearError: true,
+    );
+    await startListeningSession();
+  }
+
   /// Called automatically when the user opens the voice-input sheet.
   /// Stops active TTS and begins listening immediately without an extra tap.
   Future<void> beginVoiceInputSession() async {
+    _handsFreeExplicitlyStopped = false;
     _sessionToken += 1;
     _consecutiveTimeouts = 0;
     _lastSubmittedNormalized = null;
@@ -539,6 +626,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     if (!mounted) return;
     state = state.copyWith(
       isSessionOpen: false,
+      handsFreeSessionActive: false,
       isListening: false,
       inputStatus: VoiceInputStatus.idle,
     );
@@ -656,6 +744,11 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         .read(preferencesProvider)
         .preferences
         .voiceAlertsEnabled;
+    final sessionActive = state.isSessionOpen || state.handsFreeSessionActive;
+    final wantsResume =
+        allowAutoResume &&
+        sessionActive &&
+        (pendingAction != null || state.continuousHandsFree);
     if (voiceEnabled && !state.isMuted && message.trim().isNotEmpty) {
       // Ensure microphone is stopped before TTS speaks so output is never captured as speech.
       if (state.isMicActive) {
@@ -663,18 +756,22 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         if (!mounted) return;
         state = state.copyWith(isListening: false);
       }
-      _shouldAutoResumeListeningAfterReply =
-          allowAutoResume &&
-          state.isSessionOpen &&
-          (pendingAction != null || state.continuousHandsFree);
+      _shouldAutoResumeListeningAfterReply = wantsResume;
       state = state.copyWith(isSpeaking: true);
       final ok = await _engine.speak(message);
       if (!ok && mounted) {
         _shouldAutoResumeListeningAfterReply = false;
         state = state.copyWith(isSpeaking: false);
+        if (wantsResume) {
+          _scheduleAutoResume();
+        }
       }
     } else {
+      // Muting TTS must NOT stop hands-free microphone listening!
       _shouldAutoResumeListeningAfterReply = false;
+      if (wantsResume && !state.isMicActive) {
+        _scheduleAutoResume();
+      }
     }
   }
 
@@ -884,8 +981,13 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         await stopSpeaking();
         state = state.copyWith(
           isMuted: true,
-          lastAssistantReply: 'Voice announcements muted.',
+          lastAssistantReply: 'Voice announcements muted. Still listening.',
         );
+        if ((state.isSessionOpen || state.handsFreeSessionActive) &&
+            state.continuousHandsFree &&
+            !state.isMicActive) {
+          _scheduleAutoResume();
+        }
         return;
 
       case VoiceIntentType.unmuteVoice:
@@ -1330,19 +1432,38 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         return;
 
       case VoiceIntentType.endSession:
+        _handsFreeExplicitlyStopped = true;
         _shouldAutoResumeListeningAfterReply = false;
         _autoResumeTimer?.cancel();
+        await _engine.stopListening();
         await _reply(
-          'Goodbye! Tap the microphone anytime you need help.',
+          'Stopped listening. Tap the microphone anytime to resume.',
           allowAutoResume: false,
         );
         if (mounted) {
           state = state.copyWith(
             isSessionOpen: false,
+            handsFreeSessionActive: false,
             isListening: false,
-            inputStatus: VoiceInputStatus.idle,
+            inputStatus: VoiceInputStatus.paused,
           );
         }
+        return;
+
+      case VoiceIntentType.resumeListening:
+        await resumeHandsFreeSession();
+        state = state.copyWith(lastAssistantReply: 'Listening resumed.');
+        return;
+
+      case VoiceIntentType.dismissPlace:
+        final items = _activeVisibleItems();
+        final target = _resolveTargetItem(parsed, items);
+        if (target == null) {
+          await _reply('Which recommendation would you like to skip?');
+          return;
+        }
+        await exploreNotifier.dismissPlace(target.place);
+        await _reply('Skipped ${target.place.name}.');
         return;
 
       case VoiceIntentType.recommendGeneral:

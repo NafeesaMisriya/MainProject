@@ -225,12 +225,19 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Opening voice sheet automatically starts listening with no extra mic tap!
-      expect(fakeEngine.startListeningCalls, 0);
+      // 1. Phase 4: Default hands-free listening starts automatically on launch!
+      expect(fakeEngine.startListeningCalls, greaterThanOrEqualTo(1));
+      expect(
+        find.byKey(const Key('voice_hands_free_status_pill')),
+        findsOneWidget,
+      );
+
+      // Opening voice sheet attaches interactive session with live Listening state
+      final callsBeforeSheet = fakeEngine.startListeningCalls;
       await tester.tap(find.byKey(const Key('voice_mic_fab')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('voice_assistant_sheet')), findsOneWidget);
-      expect(fakeEngine.startListeningCalls, 1);
+      expect(fakeEngine.startListeningCalls, greaterThan(callsBeforeSheet));
       expect(find.text('Listening...'), findsOneWidget);
 
       // 2. Speech detected UI state
@@ -247,9 +254,10 @@ void main() {
       expect(find.text('No speech detected'), findsOneWidget);
       expect(find.byKey(const Key('voice_retry_button')), findsOneWidget);
 
+      final callsBeforeRetry = fakeEngine.startListeningCalls;
       await tester.tap(find.byKey(const Key('voice_retry_button')));
       await tester.pumpAndSettle();
-      expect(fakeEngine.startListeningCalls, 2);
+      expect(fakeEngine.startListeningCalls, greaterThan(callsBeforeRetry));
       expect(find.text('Listening...'), findsOneWidget);
 
       // 4. Closing sheet automatically releases microphone resources

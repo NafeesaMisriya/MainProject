@@ -175,16 +175,15 @@ void main() {
       expect(find.textContaining('ETA '), findsOneWidget);
       expect(find.byKey(const Key('start_navigation_button')), findsOneWidget);
 
-      // Tap "Start navigation" -> activates JourneyGuidanceBanner with Advisory badge
+      // Tap "Start navigation" -> activates Driving Mode JourneyGuidanceBanner
       await tester.tap(find.byKey(const Key('start_navigation_button')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('journey_guidance_banner')), findsOneWidget);
-      expect(find.text('Advisory'), findsOneWidget);
       expect(find.text('To: Munnar Town'), findsOneWidget);
 
-      // Open details on corridor recommendation and tap "Add as stop"
-      await tester.tap(find.text('Details'));
+      // Tap compact Driving Mode recommendation pill to open details and tap "Add as stop"
+      await tester.tap(find.byKey(const Key('driving_rec_pill_route-stop-1')));
       await tester.pumpAndSettle();
       expect(find.text('Add as stop'), findsOneWidget);
       await tester.tap(
@@ -205,11 +204,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('To: Munnar Town'), findsOneWidget);
 
-      // Tap "Open leg in Google Maps" -> triggers handoff for active leg
-      await tester.tap(find.byKey(const Key('open_leg_in_google_maps_button')));
-      await tester.pumpAndSettle();
-      expect(fakeHandoff.calls, hasLength(1));
-      expect(fakeHandoff.calls.first.label, 'Munnar Town');
+      // Phase 1 Driving Mode hides External Maps fallback, route alternatives, and expanded Explore panel
+      expect(
+        find.byKey(const Key('open_leg_in_google_maps_button')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('route_pref_fastest')), findsNothing);
+      expect(find.byKey(const Key('explore_bottom_panel')), findsNothing);
     },
   );
 }

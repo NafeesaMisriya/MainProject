@@ -24,6 +24,7 @@ import 'package:routewise/features/map/presentation/widgets/attribution_badge.da
 import 'package:routewise/features/map/presentation/widgets/backend_status_banner.dart';
 import 'package:routewise/features/map/providers/map_foundation_provider.dart';
 import 'package:routewise/features/preferences/providers/preferences_provider.dart';
+import 'package:routewise/features/recommendations/presentation/driving_recommendation_strip.dart';
 import 'package:routewise/features/recommendations/presentation/explore_bottom_panel.dart';
 import 'package:routewise/features/recommendations/presentation/place_details_sheet.dart';
 import 'package:routewise/features/settings/presentation/settings_screen.dart';
@@ -138,6 +139,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         ref.read(locationProvider.notifier).initialize(promptIfDenied: true);
+        ref.read(voiceProvider.notifier).startDefaultHandsFreeSession();
       }
     });
   }
@@ -168,24 +170,26 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
 
       final activeRoute = journeyState.routePlan ?? destState.routePlan;
       if (journeyState.isActive || destState.isActive) {
-        // Draw unselected alternative routes first in slate-gray (tappable on map).
-        for (final alt in destState.alternatives) {
-          if (activeRoute != null && alt.routeId == activeRoute.routeId) {
-            continue;
+        // Draw unselected alternative routes only during Route Preview (hidden in Driving Mode).
+        if (!journeyState.isActive) {
+          for (final alt in destState.alternatives) {
+            if (activeRoute != null && alt.routeId == activeRoute.routeId) {
+              continue;
+            }
+            if (!alt.hasUsableGeometry) continue;
+            final altPts = alt.validGeometryPoints
+                .map((pt) => LatLng(pt.latitude, pt.longitude))
+                .toList();
+            final line = await controller.addLine(
+              LineOptions(
+                geometry: altPts,
+                lineColor: '#64748B',
+                lineWidth: 5.5,
+                lineOpacity: 0.75,
+              ),
+            );
+            _lineIdToRoute[line.id] = alt;
           }
-          if (!alt.hasUsableGeometry) continue;
-          final altPts = alt.validGeometryPoints
-              .map((pt) => LatLng(pt.latitude, pt.longitude))
-              .toList();
-          final line = await controller.addLine(
-            LineOptions(
-              geometry: altPts,
-              lineColor: '#64748B',
-              lineWidth: 5.5,
-              lineOpacity: 0.75,
-            ),
-          );
-          _lineIdToRoute[line.id] = alt;
         }
         // Draw selected active route on top in high-contrast teal.
         if (activeRoute != null && activeRoute.hasUsableGeometry) {
@@ -260,13 +264,13 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           ? destState.selectedPlaceId
           : exploreState.selectedPlaceId;
 
-      // During active navigation, keep the map uncluttered by showing the top 5
-      // upcoming recommendations (plus the currently selected place, if any).
-      final mapPinItems = journeyState.isActive && visibleItems.length > 5
+      // During active Driving Mode, keep the map uncluttered by showing at most
+      // the top 3 upcoming recommendations (plus the currently selected place, if any).
+      final mapPinItems = journeyState.isActive && visibleItems.length > 3
           ? <RecommendationItem>[
-              ...visibleItems.take(5),
+              ...visibleItems.take(3),
               ...visibleItems
-                  .skip(5)
+                  .skip(3)
                   .where((item) => item.place.placeId == selectedPlaceId),
             ]
           : visibleItems;
@@ -580,8 +584,17 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
 
     // Keep MapLibre journey polyline, intermediate stop pins & spoken turns synced.
     ref.listen<JourneyControllerState>(journeyProvider, (previous, next) {
+      if (previous?.isActive != true && next.isActive) {
+        // Entering Driving Mode: lock camera follow on live GPS at navigation zoom.
+        _followUserCamera = true;
+        final liveLoc = ref.read(locationProvider).location;
+        if (liveLoc != null) {
+          _centerOnLatLng(liveLoc.latitude, liveLoc.longitude, zoom: 16.0);
+        }
+      }
       if (previous?.routePlan != next.routePlan ||
-          previous?.journey != next.journey) {
+          previous?.journey != next.journey ||
+          previous?.isActive != next.isActive) {
         _syncMapOverlays(
           ref.read(exploreProvider),
           ref.read(destinationProvider),
@@ -679,41 +692,45 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: BackendStatusBanner(
-                          healthAsync: mapState.backendHealth,
-                          mapLoadState: mapState.mapLoadState,
-                          onRetry: mapNotifier.checkBackendHealth,
+                  if (!journeyState.isActive ||
+                      mapState.backendHealth.hasError) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: BackendStatusBanner(
+                            healthAsync: mapState.backendHealth,
+                            mapLoadState: mapState.mapLoadState,
+                            onRetry: mapNotifier.checkBackendHealth,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Material(
-                        elevation: 3,
-                        shape: const CircleBorder(),
-                        color: Theme.of(context).colorScheme.surface
-                            .withValues(alpha: 0.95),
-                        child: IconButton(
-                          key: const Key('open_settings_button'),
-                          tooltip: 'Settings',
-                          icon: const Icon(Icons.settings_outlined),
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => const SettingsScreen(),
-                              ),
-                            );
-                          },
+                        const SizedBox(width: 8),
+                        Material(
+                          elevation: 3,
+                          shape: const CircleBorder(),
+                          color: Theme.of(context).colorScheme.surface
+                              .withValues(alpha: 0.95),
+                          child: IconButton(
+                            key: const Key('open_settings_button'),
+                            tooltip: 'Settings',
+                            icon: const Icon(Icons.settings_outlined),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const SettingsScreen(),
+                                ),
+                              );
+                            },
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   if (locState.status == LocationStatus.ready) ...[
                     if (journeyState.isActive)
                       JourneyGuidanceBanner(
                         journeyState: journeyState,
+                        drivingMode: true,
                         fallbackRoute: destState.routePlan,
                         alternatives: destState.alternatives,
                         routeOptions: destState.routeOptions,
@@ -838,8 +855,33 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                                 icon: const Icon(Icons.volume_off, size: 16),
                                 label: const Text('Stop speaking'),
                               ),
-                              const SizedBox(width: 8),
+                              const SizedBox(width: 6),
                             ],
+                            ActionChip(
+                              key: const Key('voice_hands_free_status_pill'),
+                              visualDensity: VisualDensity.compact,
+                              avatar: Icon(
+                                voiceState.isSpeaking
+                                    ? Icons.volume_up
+                                    : (voiceState.isMicActive
+                                          ? Icons.graphic_eq
+                                          : Icons.mic_off_outlined),
+                                size: 16,
+                              ),
+                              label: Text(
+                                voiceState.isSpeaking
+                                    ? 'Speaking'
+                                    : (voiceState.isMicActive
+                                          ? 'Listening'
+                                          : 'Paused'),
+                              ),
+                              onPressed: voiceState.isSpeaking
+                                  ? voiceNotifier.stopSpeaking
+                                  : (voiceState.isMicActive
+                                        ? voiceNotifier.stopHandsFreeSession
+                                        : voiceNotifier.resumeHandsFreeSession),
+                            ),
+                            const SizedBox(width: 8),
                             FloatingActionButton.small(
                               key: const Key('voice_mute_toggle_fab'),
                               heroTag: 'voice_mute',
@@ -857,7 +899,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                             FloatingActionButton.small(
                               key: const Key('voice_mic_fab'),
                               heroTag: 'voice_mic',
-                              tooltip: 'Voice assistant (push-to-talk)',
+                              tooltip: 'Voice assistant',
                               onPressed: () {
                                 showModalBottomSheet<void>(
                                   context: context,
@@ -873,14 +915,16 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                                     : Icons.mic_none,
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            FloatingActionButton.small(
-                              key: const Key('map_layers_fab'),
-                              heroTag: 'map_layers',
-                              tooltip: 'Map layers',
-                              onPressed: _openMapLayersSheet,
-                              child: const Icon(Icons.layers_outlined),
-                            ),
+                            if (!journeyState.isActive) ...[
+                              const SizedBox(width: 8),
+                              FloatingActionButton.small(
+                                key: const Key('map_layers_fab'),
+                                heroTag: 'map_layers',
+                                tooltip: 'Map layers',
+                                onPressed: _openMapLayersSheet,
+                                child: const Icon(Icons.layers_outlined),
+                              ),
+                            ],
                             const SizedBox(width: 8),
                             FloatingActionButton.small(
                               key: const Key('recenter_location_fab'),
@@ -911,7 +955,8 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                         ),
                       ),
                     ),
-                    if (locState.status == LocationStatus.ready) ...[
+                    if (locState.status == LocationStatus.ready &&
+                        !journeyState.isActive) ...[
                       ExploreBottomPanel(
                         exploreState: destState.isActive
                             ? ExploreState(
@@ -999,6 +1044,27 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                       const SizedBox(height: 6),
                     ],
                     if (journeyState.isActive) ...[
+                      if (locState.status == LocationStatus.ready) ...[
+                        DrivingRecommendationStrip(
+                          items: destState.items
+                              .where(
+                                (item) => !exploreState.dismissedPlaceIds
+                                    .contains(item.place.placeId),
+                              )
+                              .toList(growable: false),
+                          onSelectPlace: (item) {
+                            destNotifier.selectPlace(item.place.placeId);
+                            _centerOnLatLng(
+                              item.place.latitude,
+                              item.place.longitude,
+                              zoom: 15.5,
+                            );
+                            _openPlaceDetails(item);
+                            voiceNotifier.announceSelectedPlace(item);
+                          },
+                        ),
+                        const SizedBox(height: 6),
+                      ],
                       NavigationBottomBar(
                         journeyState: journeyState,
                         fallbackRoute: destState.routePlan,
