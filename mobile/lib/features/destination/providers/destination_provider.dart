@@ -16,6 +16,7 @@ import 'package:routewise/features/explore/providers/explore_provider.dart';
 class DestinationState {
   const DestinationState({
     this.activeDestination,
+    this.plannedStops = const [],
     this.routePlan,
     this.alternatives = const [],
     this.routeOptions = const RouteOptionsModel(),
@@ -39,6 +40,7 @@ class DestinationState {
   });
 
   final GeocodeCandidate? activeDestination;
+  final List<CanonicalPlace> plannedStops;
   final RoutePlan? routePlan;
   final List<RoutePlan> alternatives;
   final RouteOptionsModel routeOptions;
@@ -66,6 +68,7 @@ class DestinationState {
   DestinationState copyWith({
     GeocodeCandidate? activeDestination,
     bool clearDestination = false,
+    List<CanonicalPlace>? plannedStops,
     RoutePlan? routePlan,
     bool clearRoutePlan = false,
     List<RoutePlan>? alternatives,
@@ -98,6 +101,9 @@ class DestinationState {
       activeDestination: clearDestination
           ? null
           : (activeDestination ?? this.activeDestination),
+      plannedStops: clearDestination
+          ? const []
+          : (plannedStops ?? this.plannedStops),
       routePlan: clearRoutePlan ? null : (routePlan ?? this.routePlan),
       alternatives: alternatives ?? this.alternatives,
       routeOptions: routeOptions ?? this.routeOptions,
@@ -149,6 +155,8 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
   Timer? _debounceTimer;
   UserLocation? _latestLocation;
   UserPreferences _latestPreferences = UserPreferences.defaults();
+  int _feedRequestSeq = 0;
+  int _altRequestSeq = 0;
 
   void onSearchQueryChanged(String query, {UserLocation? biasLocation}) {
     _debounceTimer?.cancel();
@@ -226,6 +234,7 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
     _latestPreferences = preferences;
     state = state.copyWith(
       activeDestination: destination,
+      plannedStops: const [],
       clearRoutePlan: true,
       alternatives: const [],
       searchResults: const [],
@@ -251,51 +260,145 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
       routeOptions: effectiveOpts,
       isLoadingAlternatives: true,
     );
+    final reqSeq = ++_altRequestSeq;
+    final intermediatePts = state.plannedStops
+        .map((s) => RoutePoint(latitude: s.latitude, longitude: s.longitude))
+        .toList(growable: false);
     try {
       final res = await _repository.fetchRouteAlternatives(
         originLat: loc.latitude,
         originLng: loc.longitude,
         destination: dest,
+        intermediates: intermediatePts,
         options: effectiveOpts,
       );
-      if (!mounted) return;
-      final nextRoute = res.selectedRoute ?? state.routePlan;
+      if (!mounted || reqSeq != _altRequestSeq) return;
+      final prevRouteId = state.routePlan?.routeId;
+      final nextRoute =
+          (res.selectedRoute != null && res.selectedRoute!.hasUsableGeometry)
+          ? res.selectedRoute
+          : state.routePlan;
       state = state.copyWith(
         routePlan: nextRoute,
         alternatives: res.alternatives.isNotEmpty
             ? res.alternatives
             : (nextRoute != null ? [nextRoute] : state.alternatives),
         isLoadingAlternatives: false,
+        clearError: res.selectedRoute != null,
       );
+      // If route options/alternatives switched to a different route geometry, refresh corridor recommendations!
+      if (nextRoute != null &&
+          nextRoute.hasUsableGeometry &&
+          (intermediatePts.isNotEmpty ||
+              (prevRouteId != null && prevRouteId != nextRoute.routeId))) {
+        await _fetchRouteFeed(
+          dest,
+          loc,
+          _latestPreferences,
+          routeGeometry: nextRoute.validGeometryPoints,
+          routeId: nextRoute.routeId,
+        );
+      }
     } catch (_) {
-      if (!mounted) return;
-      state = state.copyWith(isLoadingAlternatives: false);
+      if (!mounted || reqSeq != _altRequestSeq) return;
+      // Preserve last valid preview route & stops on failed recalculation.
+      state = state.copyWith(
+        isLoadingAlternatives: false,
+        errorMessage: 'Could not recalculate preview route right now.',
+      );
     }
   }
 
-  void selectAlternative(RoutePlan route) {
+  /// Adds an intermediate stop to Route Preview ONLY without starting navigation.
+  Future<void> addPlannedStop(CanonicalPlace place) async {
+    if (!state.isActive) return;
+    if (state.plannedStops.any((s) => s.placeId == place.placeId)) return;
+    if (state.plannedStops.length >= 5) return;
+    final updated = [...state.plannedStops, place];
+    state = state.copyWith(plannedStops: updated, clearError: true);
+    await fetchAlternatives();
+  }
+
+  /// Removes a planned intermediate stop from Route Preview and recalculates preview.
+  Future<void> removePlannedStop(String placeId) async {
+    if (!state.isActive) return;
+    final updated = state.plannedStops
+        .where((s) => s.placeId != placeId)
+        .toList(growable: false);
+    if (updated.length == state.plannedStops.length) return;
+    state = state.copyWith(plannedStops: updated, clearError: true);
+    await fetchAlternatives();
+  }
+
+  /// Moves a planned intermediate stop one position earlier in Route Preview.
+  Future<void> movePlannedStopUp(String placeId) async {
+    if (!state.isActive) return;
+    final idx = state.plannedStops.indexWhere((s) => s.placeId == placeId);
+    if (idx <= 0) return;
+    final updated = List<CanonicalPlace>.from(state.plannedStops);
+    final item = updated.removeAt(idx);
+    updated.insert(idx - 1, item);
+    state = state.copyWith(plannedStops: updated, clearError: true);
+    await fetchAlternatives();
+  }
+
+  /// Selects an alternative route and immediately refreshes corridor recommendations
+  /// against that exact route geometry so stale recommendations are never kept.
+  void selectAlternative(
+    RoutePlan route, {
+    bool refreshRecommendations = true,
+  }) {
+    final changed = state.routePlan?.routeId != route.routeId;
     state = state.copyWith(routePlan: route);
+    if (refreshRecommendations &&
+        changed &&
+        route.hasUsableGeometry &&
+        state.activeDestination != null &&
+        _latestLocation != null) {
+      _fetchRouteFeed(
+        state.activeDestination!,
+        _latestLocation!,
+        _latestPreferences,
+        routeGeometry: route.validGeometryPoints,
+        routeId: route.routeId,
+      );
+    }
   }
 
   /// Explicit clear returns cleanly to Explore Mode.
   void clearDestination() {
     _debounceTimer?.cancel();
+    _feedRequestSeq += 1;
+    _altRequestSeq += 1;
     state = const DestinationState();
   }
 
   Future<void> onLocationUpdate(
     UserLocation location,
-    UserPreferences preferences,
-  ) async {
+    UserPreferences preferences, {
+    RoutePlan? activeRoute,
+  }) async {
+    if (!location.isValidCoordinate) return;
     _latestLocation = location;
     _latestPreferences = preferences;
     final dest = state.activeDestination;
     if (dest == null) return;
 
+    final effectiveRoute = activeRoute ?? state.routePlan;
+    final routeGeom = effectiveRoute != null && effectiveRoute.hasUsableGeometry
+        ? effectiveRoute.validGeometryPoints
+        : null;
+
     final lastLoc = state.lastFetchLocation;
     final lastTime = state.lastFetchAt;
     if (lastLoc == null || lastTime == null) {
-      await _fetchRouteFeed(dest, location, preferences);
+      await _fetchRouteFeed(
+        dest,
+        location,
+        preferences,
+        routeGeometry: routeGeom,
+        routeId: effectiveRoute?.routeId,
+      );
       return;
     }
 
@@ -307,15 +410,31 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
     );
     if (moved >= routeRefreshThresholdMeters &&
         _clock().difference(lastTime) >= routeRefreshCooldown) {
-      await _fetchRouteFeed(dest, location, preferences);
+      await _fetchRouteFeed(
+        dest,
+        location,
+        preferences,
+        routeGeometry: routeGeom,
+        routeId: effectiveRoute?.routeId,
+      );
     }
   }
 
-  Future<void> refreshManual() async {
+  Future<void> refreshManual({RoutePlan? activeRouteOverride}) async {
     final dest = state.activeDestination;
     final loc = _latestLocation;
     if (dest == null || loc == null) return;
-    await _fetchRouteFeed(dest, loc, _latestPreferences);
+    final effectiveRoute = activeRouteOverride ?? state.routePlan;
+    final routeGeom = effectiveRoute != null && effectiveRoute.hasUsableGeometry
+        ? effectiveRoute.validGeometryPoints
+        : null;
+    await _fetchRouteFeed(
+      dest,
+      loc,
+      _latestPreferences,
+      routeGeometry: routeGeom,
+      routeId: effectiveRoute?.routeId,
+    );
   }
 
   Future<void> onPreferencesChanged(UserPreferences preferences) async {
@@ -357,8 +476,11 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
   Future<void> _fetchRouteFeed(
     GeocodeCandidate destination,
     UserLocation origin,
-    UserPreferences preferences,
-  ) async {
+    UserPreferences preferences, {
+    List<RoutePoint>? routeGeometry,
+    String? routeId,
+  }) async {
+    final reqSeq = ++_feedRequestSeq;
     final hasExisting = state.items.isNotEmpty || state.routePlan != null;
     state = state.copyWith(
       isLoading: !hasExisting,
@@ -374,8 +496,12 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
         preferences: preferences,
         focusCategory: state.focusCategory,
         tripPurpose: state.tripPurpose,
+        routeGeometry: routeGeometry,
+        routeId: routeId,
+        excludePassed: true,
       );
-      if (!mounted) return;
+      // Drop stale responses when a newer route/preference/location request is active.
+      if (!mounted || reqSeq != _feedRequestSeq) return;
       // Rule 5: Never destroy the last valid route (or user-chosen alternative) on feed refresh!
       final nextRoute =
           (state.routePlan != null && state.routePlan!.hasUsableGeometry)
@@ -398,7 +524,7 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
       );
     } on AppException catch (error) {
       _logger.warning('Route fetch failed: ${error.code}');
-      if (!mounted) return;
+      if (!mounted || reqSeq != _feedRequestSeq) return;
       // Preserve last valid route & items on failure (Rule 5 & AC-15)
       state = state.copyWith(
         isLoading: false,
@@ -406,7 +532,7 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
         errorMessage: error.userMessage,
       );
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || reqSeq != _feedRequestSeq) return;
       state = state.copyWith(
         isLoading: false,
         isRefreshing: false,

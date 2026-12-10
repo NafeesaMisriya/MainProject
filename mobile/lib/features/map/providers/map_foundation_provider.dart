@@ -6,6 +6,17 @@ import 'package:routewise/core/logging/app_logger.dart';
 import 'package:routewise/data/models/health_status.dart';
 import 'package:routewise/data/repositories/health_repository.dart';
 
+/// Supported zero-cost OpenFreeMap vector tile styles.
+enum MapLayerStyle {
+  liberty('Liberty', 'https://tiles.openfreemap.org/styles/liberty'),
+  bright('Bright', 'https://tiles.openfreemap.org/styles/bright'),
+  positron('Light', 'https://tiles.openfreemap.org/styles/positron');
+
+  const MapLayerStyle(this.label, this.styleUrl);
+  final String label;
+  final String styleUrl;
+}
+
 /// Map initialization lifecycle state for the Phase 1 MapLibre foundation.
 enum MapLoadState { initializing, ready, failed }
 
@@ -15,17 +26,20 @@ class MapFoundationState {
     this.mapLoadState = MapLoadState.initializing,
     this.mapErrorMessage,
     this.backendHealth = const AsyncValue.loading(),
+    this.layerStyle = MapLayerStyle.liberty,
   });
 
   final MapLoadState mapLoadState;
   final String? mapErrorMessage;
   final AsyncValue<HealthStatus> backendHealth;
+  final MapLayerStyle layerStyle;
 
   MapFoundationState copyWith({
     MapLoadState? mapLoadState,
     String? mapErrorMessage,
     bool clearMapError = false,
     AsyncValue<HealthStatus>? backendHealth,
+    MapLayerStyle? layerStyle,
   }) {
     return MapFoundationState(
       mapLoadState: mapLoadState ?? this.mapLoadState,
@@ -33,6 +47,7 @@ class MapFoundationState {
           ? null
           : (mapErrorMessage ?? this.mapErrorMessage),
       backendHealth: backendHealth ?? this.backendHealth,
+      layerStyle: layerStyle ?? this.layerStyle,
     );
   }
 }
@@ -84,6 +99,11 @@ class MapFoundationNotifier extends StateNotifier<MapFoundationState> {
       mapLoadState: MapLoadState.ready,
       clearMapError: true,
     );
+  }
+
+  void selectLayerStyle(MapLayerStyle style) {
+    if (state.layerStyle == style) return;
+    state = state.copyWith(layerStyle: style);
   }
 
   void onMapLoadError(String message) {

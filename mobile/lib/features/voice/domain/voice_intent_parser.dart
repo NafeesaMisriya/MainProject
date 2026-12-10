@@ -17,6 +17,10 @@ enum VoiceIntentType {
   whereAmI,
   selectRouteOption,
   savePlace,
+  recommendGeneral,
+  leastDetour,
+  askDetourOrDistance,
+  endSession,
   help,
   skipStop,
   completeStop,
@@ -141,7 +145,22 @@ class VoiceIntentParser {
     final ordinal = _extractOrdinal(normalized);
     final deictic = _hasDeicticReference(normalized);
 
-    // 1. Mute / unmute voice alerts & stop speaking
+    // 1. Goodbye / end voice session & mute/unmute/stop speaking
+    if (normalized == 'goodbye' ||
+        normalized == 'bye' ||
+        normalized.contains('goodbye') ||
+        normalized.contains('bye bye') ||
+        normalized.contains('end session') ||
+        normalized.contains('close voice') ||
+        normalized == 'that s all' ||
+        normalized == 'thats all' ||
+        normalized == 'i m done' ||
+        normalized == 'im done') {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.endSession,
+        rawTranscript: cleaned,
+      );
+    }
     if (normalized.contains('unmute') ||
         normalized.contains('enable voice') ||
         normalized.contains('turn on voice')) {
@@ -219,6 +238,8 @@ class VoiceIntentParser {
         normalized.contains('begin trip') ||
         normalized.contains('start route') ||
         normalized.contains('start driving') ||
+        normalized.contains('take that route') ||
+        normalized.contains('use that route') ||
         normalized == 'lets go' ||
         normalized == 'let s go' ||
         normalized == 'let us go') {
@@ -238,6 +259,28 @@ class VoiceIntentParser {
       return ParsedVoiceIntent(
         type: VoiceIntentType.clearDestination,
         rawTranscript: cleaned,
+      );
+    }
+
+    // 4c-0. Recommendation detour / distance follow-up
+    if (normalized.contains('least detour') ||
+        normalized.contains('smallest detour') ||
+        normalized.contains('shortest detour') ||
+        normalized.contains('minimum detour')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.leastDetour,
+        rawTranscript: cleaned,
+      );
+    }
+    if (normalized.contains('detour') ||
+        normalized.contains('how far is it from here') ||
+        normalized.contains('how far is that')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.askDetourOrDistance,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference:
+            deictic || normalized.contains('that') || normalized.contains('it'),
       );
     }
 
@@ -298,7 +341,21 @@ class VoiceIntentParser {
       );
     }
 
-    // 4f. Assistant help / capabilities
+    // 4f. Unified recommendation queries ("What's interesting nearby?", "matching my preferences", "worth visiting on this route")
+    if (normalized.contains('interesting nearby') ||
+        normalized.contains('worth visiting') ||
+        normalized.contains('worth stopping') ||
+        normalized.contains('matching my preferences') ||
+        normalized.contains('my preferences') ||
+        normalized.contains('recommend something') ||
+        normalized.contains('any good places')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.recommendGeneral,
+        rawTranscript: cleaned,
+      );
+    }
+
+    // 4g. Assistant help / capabilities
     if (normalized == 'help' ||
         normalized.contains('what can you do') ||
         normalized.contains('what can i say') ||
@@ -350,13 +407,14 @@ class VoiceIntentParser {
       );
     }
 
-    // 6. "Why" / "Tell me about" / "Tell me more" explanation (AC-08)
+    // 6. "Why" / "Tell me about" / "What about the second one?" explanation (AC-08)
     if (normalized == 'why' ||
         normalized.startsWith('why ') ||
         normalized.contains('why did you') ||
         normalized.contains('tell me about') ||
         normalized.contains('tell me more') ||
         normalized.contains('more details') ||
+        normalized.contains('what about') ||
         normalized.contains('about the') ||
         normalized.contains('explain')) {
       return ParsedVoiceIntent(
@@ -387,10 +445,19 @@ class VoiceIntentParser {
       );
     }
 
-    // 8. Closer / nearest
-    if (normalized.contains('closer') ||
-        normalized.contains('closest') ||
-        normalized.contains('nearest')) {
+    // 8. Closer / nearest (unless a specific category like "nearest petrol pump" was requested)
+    String? matchedCategory;
+    for (final entry in _categorySynonyms.entries) {
+      final pattern = RegExp('\\b${RegExp.escape(entry.key)}\\b');
+      if (pattern.hasMatch(normalized)) {
+        matchedCategory = entry.value;
+        break;
+      }
+    }
+    if ((normalized.contains('closer') ||
+            normalized.contains('closest') ||
+            normalized.contains('nearest')) &&
+        matchedCategory == null) {
       return ParsedVoiceIntent(
         type: VoiceIntentType.findCloser,
         rawTranscript: cleaned,

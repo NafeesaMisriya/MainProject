@@ -34,6 +34,9 @@ class RouteRecommendationRequest(BaseModel):
     destination: GeoPoint
     destination_name: str | None = None
     encoded_polyline: str | None = None
+    route_geometry: list[GeoPoint] | None = None
+    route_id: str | None = None
+    exclude_passed: bool = True
     categories: list[str] | None = None
     focus_category: str | None = None
     trip_purpose: str | None = None

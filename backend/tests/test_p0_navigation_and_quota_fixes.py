@@ -532,3 +532,71 @@ def test_ors_directions_base_url_uses_migrated_heigit_host() -> None:
     assert "api.openrouteservice.org" not in ORS_DIRECTIONS_BASE_URL
 
 
+def test_remaining_route_slicing_excludes_passed_places_and_ranks_dietary_preferences() -> None:
+    from app.schemas.place import CanonicalPlace
+    from app.schemas.preferences import UserPreferencesSchema
+    from app.services.recommendation_engine import RecommendationEngine
+    from app.services.route_service import (
+        is_place_ahead_on_route,
+        slice_remaining_route,
+    )
+
+    full_route = [
+        GeoPoint(latitude=10.06, longitude=76.62),  # Kothamangalam start
+        GeoPoint(latitude=10.07, longitude=76.72),  # Passed point
+        GeoPoint(latitude=10.08, longitude=76.82),  # Current GPS
+        GeoPoint(latitude=10.085, longitude=76.94),  # Ahead
+        GeoPoint(latitude=10.09, longitude=77.06),  # Munnar destination
+    ]
+    current_gps = GeoPoint(latitude=10.08, longitude=76.82)
+    remaining, user_idx = slice_remaining_route(full_route, current_gps)
+    assert user_idx == 2
+    assert len(remaining) == 3
+
+    passed_place = GeoPoint(latitude=10.068, longitude=76.70)
+    ahead_place = GeoPoint(latitude=10.086, longitude=76.95)
+    assert is_place_ahead_on_route(passed_place, full_route, user_idx) is False
+    assert is_place_ahead_on_route(ahead_place, full_route, user_idx) is True
+
+    # Dietary + preference match beats popular non-matching place
+    prefs = UserPreferencesSchema(
+        categories=["restaurant", "tourist_attraction"],
+        dietary_preferences=["vegetarian"],
+        price_preference="budget",
+    )
+    veg_place = CanonicalPlace(
+        place_id="veg-1",
+        provider="geoapify",
+        name="Saravana Pure Veg Restaurant",
+        category="restaurant",
+        categories=["catering.restaurant", "diet.vegetarian"],
+        location=ahead_place,
+        distance_meters=5000.0,
+        price_level=1,
+        attribution="Geoapify",
+    )
+    non_matching_popular = CanonicalPlace(
+        place_id="shop-1",
+        provider="geoapify",
+        name="Mega Mall",
+        category="shopping",
+        categories=["commercial.shopping_mall"],
+        location=ahead_place,
+        distance_meters=5000.0,
+        rating=4.9,
+        review_count=1500,
+        attribution="Geoapify",
+    )
+    engine = RecommendationEngine()
+    scored = engine.score_route_candidates(
+        candidates=[non_matching_popular, veg_place],
+        preferences=prefs,
+        max_detour_minutes=15,
+        corridor_distances={"veg-1": 120.0, "shop-1": 120.0},
+    )
+    scored.sort(key=lambda x: x.score, reverse=True)
+    assert scored[0].place.place_id == "veg-1"
+    assert any("vegetarian" in r.lower() for r in scored[0].reasons)
+
+
+

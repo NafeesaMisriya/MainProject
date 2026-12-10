@@ -46,6 +46,22 @@ class DestinationRepository {
     }
   }
 
+  static List<Map<String, double>> _downsampleGeometry(
+    List<RoutePoint> points, {
+    int maxPoints = 80,
+  }) {
+    if (points.length <= maxPoints) {
+      return points.map((p) => p.toJson()).toList(growable: false);
+    }
+    final sampled = <Map<String, double>>[];
+    final step = (points.length - 1) / (maxPoints - 1);
+    for (var i = 0; i < maxPoints; i++) {
+      final idx = (i * step).round().clamp(0, points.length - 1);
+      sampled.add(points[idx].toJson());
+    }
+    return sampled;
+  }
+
   Future<RecommendationFeed> fetchRouteRecommendations({
     required double originLat,
     required double originLng,
@@ -56,8 +72,14 @@ class DestinationRepository {
     int maxDetourMinutes = 15,
     List<String> previouslyShownIds = const [],
     int limit = 15,
+    List<RoutePoint>? routeGeometry,
+    String? routeId,
+    bool excludePassed = true,
   }) async {
     try {
+      final validGeom = routeGeometry
+          ?.where((p) => p.isValidCoordinate)
+          .toList(growable: false);
       final response = await _dio.post<Map<String, dynamic>>(
         '/api/v1/recommendations/route',
         data: <String, dynamic>{
@@ -70,6 +92,10 @@ class DestinationRepository {
             'longitude': destination.location.longitude,
           },
           'destination_name': destination.name,
+          if (validGeom != null && validGeom.length >= 2)
+            'route_geometry': _downsampleGeometry(validGeom),
+          'route_id': ?routeId,
+          'exclude_passed': excludePassed,
           'categories': preferences.categories,
           'focus_category': ?focusCategory,
           'trip_purpose': ?tripPurpose,
@@ -104,6 +130,7 @@ class DestinationRepository {
     required double originLat,
     required double originLng,
     required GeocodeCandidate destination,
+    List<RoutePoint> intermediates = const [],
     RouteOptionsModel options = const RouteOptionsModel(),
   }) async {
     try {
@@ -118,6 +145,11 @@ class DestinationRepository {
             'latitude': destination.location.latitude,
             'longitude': destination.location.longitude,
           },
+          if (intermediates.isNotEmpty)
+            'intermediates': intermediates
+                .where((p) => p.isValidCoordinate)
+                .map((p) => p.toJson())
+                .toList(growable: false),
           'options': options.toJson(),
         },
       );

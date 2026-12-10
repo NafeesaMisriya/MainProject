@@ -551,6 +551,11 @@ void main() {
     expect(exploreCategoryCalls, 1);
     expect(
       container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.speaking,
+    );
+    fakeEngine.onTtsStateChanged?.call(false);
+    expect(
+      container.read(voiceProvider).inputStatus,
       VoiceInputStatus.recognized,
     );
     expect(
@@ -751,6 +756,11 @@ void main() {
     fakeEngine.onSttResult?.call('Find cafes', true, confidence: 0.92);
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(exploreCategoryCalls, 1);
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.speaking,
+    );
+    fakeEngine.onTtsStateChanged?.call(false);
     expect(
       container.read(voiceProvider).inputStatus,
       VoiceInputStatus.recognized,
@@ -982,172 +992,169 @@ void main() {
     expect(fakeEngine.startListeningCalls, startsAfterClose);
   });
 
-  test(
-    'Conversational agent & hands-free: voice destination search, ETA, route switch, start navigation, and auto-resume only while sheet open',
-    () async {
-      SharedPreferences.setMockInitialValues(<String, Object>{});
-      final fakeEngine = FakeVoiceEngineService();
-      final fakeLocation = FakeLocationService(
-        currentFix: UserLocation(
-          latitude: 10.06,
-          longitude: 76.62,
-          accuracyMeters: 12.0,
-          timestamp: DateTime.now(),
+  test('Conversational agent & hands-free: voice destination search, ETA, route switch, start navigation, and auto-resume only while sheet open', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final fakeEngine = FakeVoiceEngineService();
+    final fakeLocation = FakeLocationService(
+      currentFix: UserLocation(
+        latitude: 10.06,
+        longitude: 76.62,
+        accuracyMeters: 12.0,
+        timestamp: DateTime.now(),
+      ),
+    );
+    const fastestRoute = RoutePlan(
+      routeId: 'ors-0',
+      label: 'Fastest',
+      provider: 'ors',
+      geometryPoints: [
+        RoutePoint(latitude: 10.06, longitude: 76.62),
+        RoutePoint(latitude: 10.09, longitude: 77.06),
+      ],
+      distanceMeters: 50200.0,
+      durationSeconds: 3000.0,
+      steps: [
+        RouteStep(
+          instruction: 'Head east on NH 85',
+          distanceMeters: 500.0,
+          durationSeconds: 45.0,
         ),
-      );
-      const fastestRoute = RoutePlan(
-        routeId: 'ors-0',
-        label: 'Fastest',
-        provider: 'ors',
-        geometryPoints: [
-          RoutePoint(latitude: 10.06, longitude: 76.62),
-          RoutePoint(latitude: 10.09, longitude: 77.06),
-        ],
-        distanceMeters: 50200.0,
-        durationSeconds: 3000.0,
-        steps: [
-          RouteStep(
-            instruction: 'Head east on NH 85',
-            distanceMeters: 500.0,
-            durationSeconds: 45.0,
+      ],
+      attribution: '© openrouteservice by HeiGIT',
+    );
+    const shortestRoute = RoutePlan(
+      routeId: 'ors-1',
+      label: 'Shortest',
+      provider: 'ors',
+      geometryPoints: [
+        RoutePoint(latitude: 10.06, longitude: 76.62),
+        RoutePoint(latitude: 10.08, longitude: 76.85),
+        RoutePoint(latitude: 10.09, longitude: 77.06),
+      ],
+      distanceMeters: 47100.0,
+      durationSeconds: 3300.0,
+      steps: [
+        RouteStep(
+          instruction: 'Take northern bypass',
+          distanceMeters: 400.0,
+          durationSeconds: 40.0,
+        ),
+      ],
+      attribution: '© openrouteservice by HeiGIT',
+    );
+    final fakeDestRepo = FakeDestinationRepository(
+      onSearch: (q) async => const [
+        GeocodeCandidate(
+          placeId: 'dest:munnar',
+          provider: 'geoapify',
+          name: 'Munnar Town',
+          location: RoutePoint(latitude: 10.09, longitude: 77.06),
+          attribution: 'Geoapify',
+        ),
+      ],
+      onFetchRoute:
+          ({
+            required double originLat,
+            required double originLng,
+            required GeocodeCandidate destination,
+            String? focusCategory,
+            String? tripPurpose,
+          }) async {
+            return RecommendationFeed(
+              mode: 'destination',
+              generatedAt: DateTime.now().toUtc(),
+              recommendations: const [],
+              limitedMode: false,
+              providerUsed: 'ors+geoapify',
+              attribution: 'ORS',
+              route: fastestRoute,
+            );
+          },
+      onFetchAlternatives:
+          ({
+            required double originLat,
+            required double originLng,
+            required GeocodeCandidate destination,
+            required RouteOptionsModel options,
+          }) async {
+            return const RouteAlternativesResult(
+              selectedRoute: fastestRoute,
+              alternatives: [fastestRoute, shortestRoute],
+              limitedMode: false,
+              providerUsed: 'ors',
+              attribution: 'ORS',
+            );
+          },
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        voiceEngineServiceProvider.overrideWithValue(fakeEngine),
+        locationServiceProvider.overrideWithValue(fakeLocation),
+        destinationRepositoryProvider.overrideWithValue(fakeDestRepo),
+        journeyRepositoryProvider.overrideWithValue(FakeJourneyRepository()),
+        navigationHandoffServiceProvider.overrideWithValue(
+          FakeNavigationHandoffService(),
+        ),
+        voiceProvider.overrideWith(
+          (ref) => VoiceNotifier(
+            ref,
+            fakeEngine,
+            autoResumeDelay: const Duration(milliseconds: 10),
           ),
-        ],
-        attribution: '© openrouteservice by HeiGIT',
-      );
-      const shortestRoute = RoutePlan(
-        routeId: 'ors-1',
-        label: 'Shortest',
-        provider: 'ors',
-        geometryPoints: [
-          RoutePoint(latitude: 10.06, longitude: 76.62),
-          RoutePoint(latitude: 10.08, longitude: 76.85),
-          RoutePoint(latitude: 10.09, longitude: 77.06),
-        ],
-        distanceMeters: 47100.0,
-        durationSeconds: 3300.0,
-        steps: [
-          RouteStep(
-            instruction: 'Take northern bypass',
-            distanceMeters: 400.0,
-            durationSeconds: 40.0,
-          ),
-        ],
-        attribution: '© openrouteservice by HeiGIT',
-      );
-      final fakeDestRepo = FakeDestinationRepository(
-        onSearch: (q) async => const [
-          GeocodeCandidate(
-            placeId: 'dest:munnar',
-            provider: 'geoapify',
-            name: 'Munnar Town',
-            location: RoutePoint(latitude: 10.09, longitude: 77.06),
-            attribution: 'Geoapify',
-          ),
-        ],
-        onFetchRoute:
-            ({
-              required double originLat,
-              required double originLng,
-              required GeocodeCandidate destination,
-              String? focusCategory,
-              String? tripPurpose,
-            }) async {
-              return RecommendationFeed(
-                mode: 'destination',
-                generatedAt: DateTime.now().toUtc(),
-                recommendations: const [],
-                limitedMode: false,
-                providerUsed: 'ors+geoapify',
-                attribution: 'ORS',
-                route: fastestRoute,
-              );
-            },
-        onFetchAlternatives:
-            ({
-              required double originLat,
-              required double originLng,
-              required GeocodeCandidate destination,
-              required RouteOptionsModel options,
-            }) async {
-              return const RouteAlternativesResult(
-                selectedRoute: fastestRoute,
-                alternatives: [fastestRoute, shortestRoute],
-                limitedMode: false,
-                providerUsed: 'ors',
-                attribution: 'ORS',
-              );
-            },
-      );
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
 
-      final container = ProviderContainer(
-        overrides: [
-          voiceEngineServiceProvider.overrideWithValue(fakeEngine),
-          locationServiceProvider.overrideWithValue(fakeLocation),
-          destinationRepositoryProvider.overrideWithValue(fakeDestRepo),
-          journeyRepositoryProvider.overrideWithValue(FakeJourneyRepository()),
-          navigationHandoffServiceProvider.overrideWithValue(
-            FakeNavigationHandoffService(),
-          ),
-          voiceProvider.overrideWith(
-            (ref) => VoiceNotifier(
-              ref,
-              fakeEngine,
-              autoResumeDelay: const Duration(milliseconds: 10),
-            ),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
+    await container.read(locationProvider.notifier).initialize();
+    final voice = container.read(voiceProvider.notifier);
 
-      await container.read(locationProvider.notifier).initialize();
-      final voice = container.read(voiceProvider.notifier);
+    // 1. Open voice session (auto-listens) & say "Take me to Munnar"
+    await voice.beginVoiceInputSession();
+    final startsAfterOpen = fakeEngine.startListeningCalls;
+    await voice.submitUtterance('Take me to Munnar');
 
-      // 1. Open voice session (auto-listens) & say "Take me to Munnar"
-      await voice.beginVoiceInputSession();
-      final startsAfterOpen = fakeEngine.startListeningCalls;
-      await voice.submitUtterance('Take me to Munnar');
+    expect(
+      container.read(destinationProvider).activeDestination?.name,
+      'Munnar Town',
+    );
+    expect(container.read(destinationProvider).alternatives, hasLength(2));
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Route preview ready to Munnar Town'),
+    );
 
-      expect(
-        container.read(destinationProvider).activeDestination?.name,
-        'Munnar Town',
-      );
-      expect(container.read(destinationProvider).alternatives, hasLength(2));
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('Route preview ready to Munnar Town'),
-      );
+    // 2. Hands-free auto-resume: finishing TTS while sheet is open resumes listening automatically!
+    fakeEngine.onTtsStateChanged?.call(false);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(fakeEngine.startListeningCalls, greaterThan(startsAfterOpen));
 
-      // 2. Hands-free auto-resume: finishing TTS while sheet is open resumes listening automatically!
-      fakeEngine.onTtsStateChanged?.call(false);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(fakeEngine.startListeningCalls, greaterThan(startsAfterOpen));
+    // 3. Switch to alternative 2 by voice
+    await voice.submitUtterance('Switch to alternative 2');
+    expect(container.read(destinationProvider).routePlan?.routeId, 'ors-1');
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Shortest'),
+    );
 
-      // 3. Switch to alternative 2 by voice
-      await voice.submitUtterance('Switch to alternative 2');
-      expect(container.read(destinationProvider).routePlan?.routeId, 'ors-1');
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('Shortest'),
-      );
+    // 4. Ask ETA by voice
+    await voice.submitUtterance('What is my ETA?');
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('47.1 km'),
+    );
 
-      // 4. Ask ETA by voice
-      await voice.submitUtterance('What is my ETA?');
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('47.1 km'),
-      );
+    // 5. Start navigation by voice -> preserves selected Shortest route!
+    await voice.submitUtterance('Start navigation');
+    expect(container.read(journeyProvider).isActive, isTrue);
+    expect(container.read(journeyProvider).routePlan?.routeId, 'ors-1');
 
-      // 5. Start navigation by voice -> preserves selected Shortest route!
-      await voice.submitUtterance('Start navigation');
-      expect(container.read(journeyProvider).isActive, isTrue);
-      expect(container.read(journeyProvider).routePlan?.routeId, 'ors-1');
-
-      // 6. Close sheet -> TTS completion must NOT auto-resume mic in background!
-      await voice.endVoiceInputSession();
-      final startsAfterClose = fakeEngine.startListeningCalls;
-      fakeEngine.onTtsStateChanged?.call(false);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(fakeEngine.startListeningCalls, startsAfterClose);
-    },
-  );
+    // 6. Close sheet -> TTS completion must NOT auto-resume mic in background!
+    await voice.endVoiceInputSession();
+    final startsAfterClose = fakeEngine.startListeningCalls;
+    fakeEngine.onTtsStateChanged?.call(false);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(fakeEngine.startListeningCalls, startsAfterClose);
+  });
 }

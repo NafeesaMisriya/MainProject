@@ -32,6 +32,7 @@ enum JourneyEventType {
   stopCompleted,
   stopSkipped,
   stopRemoved,
+  stopReordered,
   routeRecalculated,
   alternativeSelected,
 }
@@ -792,6 +793,51 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
           lastEvent: _emitEvent(
             JourneyEventType.stopRemoved,
             'Removed stopover $stopName. Continuing to $nextTargetName.',
+            refreshesCorridor: true,
+          ),
+        ),
+        effectiveRoute,
+        speedKmh: currentLocation.reliableSpeedKmh,
+      );
+    } on AppException catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(isRerouting: false, errorMessage: e.userMessage);
+    }
+  }
+
+  /// Reorders pending/active intermediate stops while preserving originalDestination (Rule 5).
+  Future<void> reorderStops(
+    List<String> stopIds,
+    UserLocation currentLocation,
+  ) async {
+    final active = state.journey;
+    if (active == null || stopIds.isEmpty) return;
+    state = state.copyWith(isRerouting: true, clearError: true);
+    try {
+      final res = await _repository.reorderStops(
+        journeyId: active.journeyId,
+        stopIds: stopIds,
+        currentLocation: RoutePoint(
+          latitude: currentLocation.latitude,
+          longitude: currentLocation.longitude,
+        ),
+      );
+      if (!mounted) return;
+      final effectiveRoute = res.route ?? state.routePlan;
+      final nextTargetName =
+          res.journey.activeTarget?.name ??
+          res.journey.originalDestination.name;
+      state = _withInitialRouteMetrics(
+        state.copyWith(
+          journey: res.journey,
+          currentStepIndex: 0,
+          isRerouting: false,
+          limitedMode: res.limitedMode,
+          limitedReason: res.limitedReason,
+          clearLimitedReason: !res.limitedMode,
+          lastEvent: _emitEvent(
+            JourneyEventType.stopReordered,
+            'Updated stop order. Next stop is $nextTargetName.',
             refreshesCorridor: true,
           ),
         ),

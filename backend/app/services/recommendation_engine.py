@@ -75,6 +75,42 @@ def _format_distance_label(distance_meters: float | None) -> str | None:
     return f"~{distance_meters / 1000.0:.1f} km away (straight-line)"
 
 
+def _dietary_and_budget_bonus(
+    place: CanonicalPlace, preferences: UserPreferencesSchema
+) -> tuple[float, list[str]]:
+    """Compute honest preference bonus from dietary tags/name and budget level (no fabrication)."""
+    bonus = 0.0
+    notes: list[str] = []
+    dietary = [
+        d.strip().lower()
+        for d in (preferences.dietary_preferences or [])
+        if d.strip()
+    ]
+    if dietary:
+        searchable = " ".join(
+            [place.name.lower(), *(c.lower() for c in place.categories)]
+        )
+        for diet in dietary:
+            tokens = [diet]
+            if diet == "vegetarian":
+                tokens.extend(["veg", "pure veg"])
+            if any(tok in searchable for tok in tokens):
+                bonus += 0.12
+                notes.append(f"Matches your {diet} preference")
+                break
+
+    budget = (preferences.price_preference or "any").strip().lower()
+    if budget != "any" and place.price_level is not None:
+        if (
+            (budget == "budget" and place.price_level <= 1)
+            or (budget == "moderate" and place.price_level == 2)
+            or (budget == "premium" and place.price_level >= 3)
+        ):
+            bonus += 0.06
+            notes.append(f"Fits your {budget} budget")
+    return bonus, notes
+
+
 class RecommendationEngine:
     """Scores candidate places deterministically without fabricating missing data."""
 
@@ -132,7 +168,10 @@ class RecommendationEngine:
                 pref_val = 1.0
                 reasons.append(f"Matches your {cat.replace('_', ' ')} preference")
             else:
-                pref_val = 0.45
+                pref_val = 0.25
+
+            diet_bonus, diet_notes = _dietary_and_budget_bonus(place, preferences)
+            reasons.extend(diet_notes)
 
             # 2. Straight-line distance decay
             if place.distance_meters is not None:
@@ -187,6 +226,7 @@ class RecommendationEngine:
                 + w.time_context * time_val
                 + w.novelty * novelty_val
                 + w.feedback_affinity * affinity_val
+                + diet_bonus
             )
             clamped_score = round(max(0.0, min(1.0, total)), 4)
 
@@ -264,7 +304,10 @@ class RecommendationEngine:
                 pref_val = 1.0
                 reasons.append(f"Matches your {cat.replace('_', ' ')} preference")
             else:
-                pref_val = 0.45
+                pref_val = 0.25
+
+            diet_bonus, diet_notes = _dietary_and_budget_bonus(place, preferences)
+            reasons.extend(diet_notes)
 
             detour_min: float | None = None
             detour_m: float | None = None
@@ -280,6 +323,13 @@ class RecommendationEngine:
                 reasons.append(f"~{int(round(c_dist))} m from your route")
             else:
                 detour_val = 0.5
+
+            # Blend route convenience with proximity ahead of user's current GPS position.
+            if place.distance_meters is not None:
+                user_prox = max(0.0, min(1.0, 1.0 - (place.distance_meters / 50000.0)))
+                route_convenience = (0.75 * detour_val) + (0.25 * user_prox)
+            else:
+                route_convenience = detour_val
 
             quality_val = bayesian_rating_score(place.rating, place.review_count)
             if place.rating is not None and place.rating >= 4.2:
@@ -300,12 +350,13 @@ class RecommendationEngine:
 
             total = (
                 w.preference * pref_val
-                + w.distance * detour_val
+                + w.distance * route_convenience
                 + w.quality * quality_val
                 + w.opening * opening_val
                 + w.time_context * journey_val
                 + w.novelty * novelty_val
                 + w.feedback_affinity * affinity_val
+                + diet_bonus
             )
             clamped_score = round(max(0.0, min(1.0, total)), 4)
             if not reasons:

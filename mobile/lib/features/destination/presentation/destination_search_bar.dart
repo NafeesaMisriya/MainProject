@@ -15,6 +15,8 @@ class DestinationSearchBar extends StatefulWidget {
     this.onStartNavigation,
     this.onSelectAlternative,
     this.onChangeRouteOptions,
+    this.onRemovePlannedStop,
+    this.onMovePlannedStopUp,
     this.onRetryRoute,
   });
 
@@ -25,6 +27,8 @@ class DestinationSearchBar extends StatefulWidget {
   final VoidCallback? onStartNavigation;
   final void Function(RoutePlan route)? onSelectAlternative;
   final void Function(RouteOptionsModel options)? onChangeRouteOptions;
+  final void Function(String placeId)? onRemovePlannedStop;
+  final void Function(String placeId)? onMovePlannedStopUp;
   final VoidCallback? onRetryRoute;
 
   @override
@@ -193,6 +197,67 @@ class _DestinationSearchBarState extends State<DestinationSearchBar> {
                         ),
                       ),
                     ],
+                  ),
+                ),
+              ],
+              if (destState.plannedStops.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 32,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: destState.plannedStops.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (context, idx) {
+                      final stop = destState.plannedStops[idx];
+                      return Container(
+                        key: Key('preview_stop_chip_${stop.placeId}'),
+                        padding: const EdgeInsets.only(left: 8, right: 2),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surface.withValues(
+                            alpha: 0.9,
+                          ),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '${idx + 1}. ${stop.name}',
+                              style: theme.textTheme.labelSmall,
+                            ),
+                            if (idx > 0 && widget.onMovePlannedStopUp != null)
+                              IconButton(
+                                key: Key(
+                                  'preview_move_stop_up_${stop.placeId}',
+                                ),
+                                tooltip: 'Move stop earlier',
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 26,
+                                  minHeight: 26,
+                                ),
+                                icon: const Icon(Icons.arrow_upward, size: 14),
+                                onPressed: () =>
+                                    widget.onMovePlannedStopUp!(stop.placeId),
+                              ),
+                            if (widget.onRemovePlannedStop != null)
+                              IconButton(
+                                key: Key('preview_remove_stop_${stop.placeId}'),
+                                tooltip: 'Remove stop',
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 26,
+                                  minHeight: 26,
+                                ),
+                                icon: const Icon(Icons.close, size: 14),
+                                onPressed: () =>
+                                    widget.onRemovePlannedStop!(stop.placeId),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],

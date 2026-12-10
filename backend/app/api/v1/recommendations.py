@@ -258,6 +258,9 @@ async def route_recommendations(
         user_key=principal.user_key,
         user_tier=principal.tier,
         debug_override=debug_override,
+        route_geometry=payload.route_geometry,
+        route_id=payload.route_id,
+        exclude_passed=payload.exclude_passed,
     )
 
     engine = RecommendationEngine()

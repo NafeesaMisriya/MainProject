@@ -146,6 +146,7 @@ class ExploreNotifier extends StateNotifier<ExploreState> {
 
   UserLocation? _latestLocation;
   UserPreferences _latestPreferences = UserPreferences.defaults();
+  int _requestSeq = 0;
 
   /// Proactive trigger: fetches immediately on first valid fix, then only when
   /// both movement threshold (>= 250m) and cooldown (>= 90s) are satisfied.
@@ -153,6 +154,7 @@ class ExploreNotifier extends StateNotifier<ExploreState> {
     UserLocation location,
     UserPreferences preferences,
   ) async {
+    if (!location.isValidCoordinate) return;
     _latestLocation = location;
     _latestPreferences = preferences;
 
@@ -278,6 +280,8 @@ class ExploreNotifier extends StateNotifier<ExploreState> {
     bool isMore = false,
     List<String> previouslyShownIds = const [],
   }) async {
+    if (!location.isValidCoordinate) return;
+    final reqSeq = ++_requestSeq;
     final hasExisting = state.items.isNotEmpty;
     state = state.copyWith(
       isLoading: !hasExisting,
@@ -295,7 +299,8 @@ class ExploreNotifier extends StateNotifier<ExploreState> {
         previouslyShownIds: previouslyShownIds,
         isMore: isMore,
       );
-      if (!mounted) return;
+      // Drop stale responses when a newer location/preference/filter request was issued.
+      if (!mounted || reqSeq != _requestSeq) return;
 
       // Preserve last-known-good or cached items when backend returns an empty
       // limited-mode (e.g. user_quota) response instead of wiping the feed.
@@ -307,7 +312,7 @@ class ExploreNotifier extends StateNotifier<ExploreState> {
           usedCachedFallback = true;
         } else {
           final cached = await _repository.loadLastGoodFeed();
-          if (!mounted) return;
+          if (!mounted || reqSeq != _requestSeq) return;
           if (cached != null && cached.recommendations.isNotEmpty) {
             mergedItems = cached.recommendations;
             usedCachedFallback = true;
@@ -338,10 +343,10 @@ class ExploreNotifier extends StateNotifier<ExploreState> {
       );
     } on AppException catch (error) {
       _logger.warning('Explore fetch failed: ${error.code}');
-      if (!mounted) return;
+      if (!mounted || reqSeq != _requestSeq) return;
       await _applyOfflineFallback(error.userMessage);
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || reqSeq != _requestSeq) return;
       await _applyOfflineFallback('Could not refresh recommendations.');
     }
   }

@@ -59,6 +59,9 @@ class FakeDestinationRepository extends DestinationRepository {
     int maxDetourMinutes = 15,
     int limit = 10,
     List<String> previouslyShownIds = const [],
+    List<RoutePoint>? routeGeometry,
+    String? routeId,
+    bool excludePassed = true,
   }) async {
     routeCalls += 1;
     if (onFetchRoute != null) {
@@ -85,6 +88,7 @@ class FakeDestinationRepository extends DestinationRepository {
     required double originLat,
     required double originLng,
     required GeocodeCandidate destination,
+    List<RoutePoint> intermediates = const [],
     RouteOptionsModel options = const RouteOptionsModel(),
   }) async {
     if (onFetchAlternatives != null) {

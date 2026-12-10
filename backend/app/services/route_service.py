@@ -67,6 +67,51 @@ def min_distance_to_polyline_meters(
     return min(haversine_meters(point, vertex) for vertex in polyline)
 
 
+def nearest_vertex_index(point: GeoPoint, polyline: list[GeoPoint]) -> int:
+    """Return index of the polyline vertex closest to point."""
+    if not polyline:
+        return 0
+    return min(
+        range(len(polyline)),
+        key=lambda idx: haversine_meters(point, polyline[idx]),
+    )
+
+
+def slice_remaining_route(
+    polyline: list[GeoPoint], current_location: GeoPoint
+) -> tuple[list[GeoPoint], int]:
+    """Slice a route polyline from the user's current position forward to destination."""
+    if len(polyline) < 2:
+        return list(polyline), 0
+    user_idx = nearest_vertex_index(current_location, polyline)
+    # Keep current location as first point so corridor sampling starts ahead of the user.
+    remaining = [current_location, *polyline[user_idx + 1 :]]
+    if len(remaining) < 2:
+        remaining = [current_location, polyline[-1]]
+    return remaining, user_idx
+
+
+def is_place_ahead_on_route(
+    place_location: GeoPoint,
+    full_polyline: list[GeoPoint],
+    user_vertex_idx: int,
+    behind_tolerance_meters: float = 150.0,
+) -> bool:
+    """Return False if a place's nearest vertex is meaningfully behind the user's progress."""
+    if len(full_polyline) < 2 or user_vertex_idx <= 0:
+        return True
+    place_idx = nearest_vertex_index(place_location, full_polyline)
+    if place_idx >= user_vertex_idx:
+        return True
+    # Compute arc-length behind user_vertex_idx
+    behind_m = 0.0
+    for i in range(place_idx, user_vertex_idx):
+        behind_m += haversine_meters(full_polyline[i], full_polyline[i + 1])
+        if behind_m > behind_tolerance_meters:
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class CorridorDiscoveryResult:
     """Result of route calculation + corridor POI discovery + top-K detours."""
@@ -288,34 +333,59 @@ class RouteDiscoveryService:
         user_key: str,
         user_tier: str = "guest",
         debug_override: bool = False,
+        route_geometry: list[GeoPoint] | None = None,
+        route_id: str | None = None,
+        exclude_passed: bool = True,
         max_corridor_samples: int = 4,
         corridor_radius_meters: int = 2000,
         top_k_detours: int = 3,
     ) -> CorridorDiscoveryResult:
-        """Compute route, sample bounded corridor points, dedupe POIs, and compute top-K detours."""
-        base_route, route_err = await self.compute_cached_route(
-            origin=origin,
-            destination=destination,
-            user_key=user_key,
-            user_tier=user_tier,
-            debug_override=debug_override,
-            consume_user_quota=True,
-        )
-        if base_route is None:
-            return CorridorDiscoveryResult(
-                route=None,
-                places=[],
-                detours={},
-                corridor_distances={},
-                provider_used=self._registry.routing.name,
-                attribution=self._registry.routing.attribution,
-                limited_mode=True,
-                limited_reason=route_err or "route_unavailable",
+        """Compute/use selected route, sample remaining corridor, exclude passed POIs, and compute top-K detours."""
+        base_route: RoutePlan | None = None
+        if route_geometry and len(route_geometry) >= 2:
+            # Use the exact user-selected preview or active remaining route geometry!
+            total_m = sum(
+                haversine_meters(route_geometry[i], route_geometry[i + 1])
+                for i in range(len(route_geometry) - 1)
             )
+            base_route = RoutePlan(
+                route_id=route_id or "selected-route",
+                label="Selected",
+                provider=self._registry.routing.name,
+                geometry_points=list(route_geometry),
+                distance_meters=round(total_m, 1),
+                duration_seconds=round(total_m / 11.1, 1),
+                steps=[],
+                attribution=self._registry.routing.attribution,
+                is_advisory=True,
+            )
+        else:
+            base_route, route_err = await self.compute_cached_route(
+                origin=origin,
+                destination=destination,
+                user_key=user_key,
+                user_tier=user_tier,
+                debug_override=debug_override,
+                consume_user_quota=True,
+            )
+            if base_route is None:
+                return CorridorDiscoveryResult(
+                    route=None,
+                    places=[],
+                    detours={},
+                    corridor_distances={},
+                    provider_used=self._registry.routing.name,
+                    attribution=self._registry.routing.attribution,
+                    limited_mode=True,
+                    limited_reason=route_err or "route_unavailable",
+                )
 
-        polyline = base_route.geometry_points or [origin, destination]
+        full_polyline = base_route.geometry_points or [origin, destination]
+        remaining_polyline, user_vertex_idx = slice_remaining_route(
+            full_polyline, origin
+        )
         sample_points = sample_corridor_points(
-            polyline, max_samples=max_corridor_samples
+            remaining_polyline, max_samples=max_corridor_samples
         )
 
         all_places: list[CanonicalPlace] = []
@@ -350,7 +420,13 @@ class RouteDiscoveryService:
         max_corridor_m = float(corridor_radius_meters * 1.5)
 
         for p in deduped:
-            dist_to_route = round(min_distance_to_polyline_meters(p.location, polyline), 1)
+            if exclude_passed and not is_place_ahead_on_route(
+                p.location, full_polyline, user_vertex_idx
+            ):
+                continue
+            dist_to_route = round(
+                min_distance_to_polyline_meters(p.location, remaining_polyline), 1
+            )
             if dist_to_route <= max_corridor_m:
                 corridor_distances[p.place_id] = dist_to_route
                 dist_from_origin = round(haversine_meters(origin, p.location), 1)

@@ -62,6 +62,10 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
         return 'Speech detected...';
       case VoiceInputStatus.processing:
         return 'Processing...';
+      case VoiceInputStatus.speaking:
+        return 'Speaking...';
+      case VoiceInputStatus.paused:
+        return 'Paused — tap Speak to continue';
       case VoiceInputStatus.recognized:
         return 'Recognised text';
       case VoiceInputStatus.timeout:
@@ -91,6 +95,13 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
         return Icon(Icons.mic, color: theme.colorScheme.error);
       case VoiceInputStatus.speechDetected:
         return Icon(Icons.graphic_eq, color: theme.colorScheme.error);
+      case VoiceInputStatus.speaking:
+        return Icon(Icons.volume_up, color: theme.colorScheme.primary);
+      case VoiceInputStatus.paused:
+        return Icon(
+          Icons.pause_circle_outline,
+          color: theme.colorScheme.secondary,
+        );
       case VoiceInputStatus.recognized:
         return Icon(
           Icons.check_circle_outline,

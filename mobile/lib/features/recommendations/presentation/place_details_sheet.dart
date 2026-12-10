@@ -10,7 +10,9 @@ class PlaceDetailsSheet extends StatelessWidget {
     required this.item,
     required this.isSaved,
     this.hasActiveJourney = false,
+    this.isRoutePreview = false,
     this.onAddStopOrNavigate,
+    this.onUseAsNewDestination,
     required this.onSave,
     required this.onDismiss,
   });
@@ -18,7 +20,9 @@ class PlaceDetailsSheet extends StatelessWidget {
   final RecommendationItem item;
   final bool isSaved;
   final bool hasActiveJourney;
+  final bool isRoutePreview;
   final VoidCallback? onAddStopOrNavigate;
+  final VoidCallback? onUseAsNewDestination;
   final void Function(String collection) onSave;
   final VoidCallback onDismiss;
 
@@ -158,13 +162,29 @@ class PlaceDetailsSheet extends StatelessWidget {
                         Navigator.of(context).pop();
                       },
                       icon: Icon(
-                        hasActiveJourney
+                        hasActiveJourney || isRoutePreview
                             ? Icons.add_location_alt_outlined
                             : Icons.directions,
                       ),
                       label: Text(
-                        hasActiveJourney ? 'Add as stop' : 'Navigate there',
+                        hasActiveJourney
+                            ? 'Add as stop'
+                            : (isRoutePreview
+                                  ? 'Add as intermediate stop'
+                                  : 'Preview route'),
                       ),
+                    ),
+                  if (isRoutePreview &&
+                      !hasActiveJourney &&
+                      onUseAsNewDestination != null)
+                    FilledButton.tonalIcon(
+                      key: const Key('details_use_as_destination_button'),
+                      onPressed: () {
+                        onUseAsNewDestination!();
+                        Navigator.of(context).pop();
+                      },
+                      icon: const Icon(Icons.flag_outlined, size: 18),
+                      label: const Text('Use as new destination'),
                     ),
                   FilledButton.tonalIcon(
                     key: const Key('details_save_button'),

@@ -24,6 +24,8 @@ enum VoiceInputStatus {
   listening,
   speechDetected,
   processing,
+  speaking,
+  paused,
   recognized,
   timeout,
   permissionDenied,
@@ -172,13 +174,20 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         if (_finalSubmittedForCurrentTurn) return;
         _finalSubmittedForCurrentTurn = true;
         if (cleaned.isEmpty) {
+          _consecutiveTimeouts += 1;
+          final shouldPause = _consecutiveTimeouts >= 2;
           state = state.copyWith(
             isListening: false,
-            inputStatus: VoiceInputStatus.timeout,
-            errorMessage: 'No speech detected. Tap Retry to speak again.',
+            inputStatus: shouldPause
+                ? VoiceInputStatus.paused
+                : VoiceInputStatus.timeout,
+            errorMessage: shouldPause
+                ? 'Voice session paused after inactivity. Tap Speak to continue.'
+                : 'No speech detected. Tap Retry to speak again.',
           );
           return;
         }
+        _consecutiveTimeouts = 0;
         state = state.copyWith(
           liveTranscript: cleaned,
           isListening: false,
@@ -190,13 +199,25 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       onSttError: (message, {isTimeout = false}) {
         if (!mounted) return;
         final isPermError = message.toLowerCase().contains('permission');
+        if (isTimeout) {
+          _consecutiveTimeouts += 1;
+          final shouldPause = _consecutiveTimeouts >= 2;
+          state = state.copyWith(
+            isListening: false,
+            inputStatus: shouldPause
+                ? VoiceInputStatus.paused
+                : VoiceInputStatus.timeout,
+            errorMessage: shouldPause
+                ? 'Voice session paused after inactivity. Tap Speak to continue.'
+                : message,
+          );
+          return;
+        }
         state = state.copyWith(
           isListening: false,
-          inputStatus: isTimeout
-              ? VoiceInputStatus.timeout
-              : (isPermError
-                    ? VoiceInputStatus.permissionDenied
-                    : VoiceInputStatus.error),
+          inputStatus: isPermError
+              ? VoiceInputStatus.permissionDenied
+              : VoiceInputStatus.error,
           errorMessage: message,
         );
       },
@@ -212,7 +233,12 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       },
       onTtsStateChanged: (speaking) {
         if (!mounted) return;
-        state = state.copyWith(isSpeaking: speaking);
+        final nextStatus = speaking && state.isSessionOpen
+            ? VoiceInputStatus.speaking
+            : (!speaking && state.inputStatus == VoiceInputStatus.speaking
+                  ? VoiceInputStatus.recognized
+                  : state.inputStatus);
+        state = state.copyWith(isSpeaking: speaking, inputStatus: nextStatus);
         if (!speaking && _shouldAutoResumeListeningAfterReply) {
           _shouldAutoResumeListeningAfterReply = false;
           if (state.isSessionOpen &&
@@ -251,6 +277,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   bool _finalSubmittedForCurrentTurn = false;
   bool _isProcessingUtterance = false;
   bool _shouldAutoResumeListeningAfterReply = false;
+  int _consecutiveTimeouts = 0;
   Timer? _autoResumeTimer;
   String? _lastSubmittedNormalized;
   DateTime? _lastSubmittedAt;
@@ -462,6 +489,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   /// Stops active TTS and begins listening immediately without an extra tap.
   Future<void> beginVoiceInputSession() async {
     _sessionToken += 1;
+    _consecutiveTimeouts = 0;
     _lastSubmittedNormalized = null;
     _lastSubmittedAt = null;
     state = state.copyWith(isSessionOpen: true, clearError: true);
@@ -559,6 +587,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
 
   /// Retries microphone listening after a timeout, error, or permission grant.
   Future<void> retryListening() async {
+    _consecutiveTimeouts = 0;
     await startListeningSession();
   }
 
@@ -953,6 +982,11 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
           place: target.place,
           currentLocation: loc,
         );
+        final postErr = _ref.read(journeyProvider).errorMessage;
+        if (postErr != null && postErr.isNotEmpty) {
+          await _reply('Could not update your trip: $postErr');
+          return;
+        }
         if (hadActiveJourney && origName != null) {
           await _reply(
             'Added ${target.place.name} as a stop. Your destination $origName is unchanged.',
@@ -1216,6 +1250,104 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         await exploreNotifier.savePlace(target.place);
         await _reply(
           'Saved ${target.place.name} to your places.',
+          mentionedPlaceId: target.place.placeId,
+        );
+        return;
+
+      case VoiceIntentType.endSession:
+        _shouldAutoResumeListeningAfterReply = false;
+        _autoResumeTimer?.cancel();
+        await _reply(
+          'Goodbye! Tap the microphone anytime you need help.',
+          allowAutoResume: false,
+        );
+        if (mounted) {
+          state = state.copyWith(
+            isSessionOpen: false,
+            isListening: false,
+            inputStatus: VoiceInputStatus.idle,
+          );
+        }
+        return;
+
+      case VoiceIntentType.recommendGeneral:
+        if (destState.isActive) {
+          await destNotifier.refreshManual(
+            activeRouteOverride: journeyState.isActive
+                ? journeyState.routePlan
+                : destState.routePlan,
+          );
+        } else {
+          await exploreNotifier.refreshManual();
+        }
+        final items = _activeVisibleItems();
+        if (items.isEmpty) {
+          await _reply(
+            destState.isActive
+                ? 'I did not find any new stops matching your preferences along the remaining route.'
+                : 'I did not find any nearby places matching your preferences right now.',
+          );
+        } else {
+          final top = items.first;
+          final spoken = buildRecommendationAnnouncement(
+            top,
+            isDestinationMode: destState.isActive,
+          );
+          final extra = items.length > 1
+              ? ' I also found ${items.length - 1} more options.'
+              : '';
+          await _reply('$spoken$extra', mentionedPlaceId: top.place.placeId);
+        }
+        return;
+
+      case VoiceIntentType.leastDetour:
+        final items = _activeVisibleItems();
+        final withDetour = items
+            .where((it) => it.detourMinutes != null)
+            .toList();
+        if (withDetour.isEmpty) {
+          await _reply(
+            'Detour estimates are not available for the current recommendations.',
+          );
+          return;
+        }
+        withDetour.sort(
+          (a, b) => (a.detourMinutes ?? double.infinity).compareTo(
+            b.detourMinutes ?? double.infinity,
+          ),
+        );
+        final best = withDetour.first;
+        if (destState.isActive) {
+          destNotifier.selectPlace(best.place.placeId);
+        } else {
+          exploreNotifier.selectPlace(best.place.placeId);
+        }
+        final spoken = buildRecommendationAnnouncement(
+          best,
+          isDestinationMode: destState.isActive,
+        );
+        await _reply(
+          'Least detour option: $spoken',
+          mentionedPlaceId: best.place.placeId,
+        );
+        return;
+
+      case VoiceIntentType.askDetourOrDistance:
+        final items = _activeVisibleItems();
+        final target = _resolveTargetItem(parsed, items);
+        if (target == null) {
+          await _reply(
+            'Which place did you mean? Ask about the first or second recommendation.',
+            pendingAction: PendingClarificationAction.whyPlace,
+            clearPending: false,
+          );
+          return;
+        }
+        final detourPart = target.detourPreviewLabel != null
+            ? ' Detour is ${target.detourPreviewLabel}.'
+            : ' Detour time is unavailable right now.';
+        await _reply(
+          '${target.place.name} is ${target.place.formattedDistance} from your current location.$detourPart',
           mentionedPlaceId: target.place.placeId,
         );
         return;

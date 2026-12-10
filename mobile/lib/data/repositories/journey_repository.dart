@@ -105,6 +105,25 @@ class JourneyRepository {
     }
   }
 
+  Future<JourneyResponse> reorderStops({
+    required String journeyId,
+    required List<String> stopIds,
+    required RoutePoint currentLocation,
+  }) async {
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '/api/v1/journeys/$journeyId/stops/reorder',
+        data: <String, dynamic>{
+          'stop_ids': stopIds,
+          'current_location': currentLocation.toJson(),
+        },
+      );
+      return JourneyResponse.fromJson(res.data ?? const {});
+    } on DioException catch (e) {
+      throw mapDioException(e);
+    }
+  }
+
   Future<JourneyResponse> reroute({
     required String journeyId,
     required RoutePoint currentLocation,

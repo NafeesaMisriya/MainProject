@@ -62,6 +62,7 @@ class JourneyGuidanceBanner extends StatelessWidget {
     required this.onCompleteStop,
     required this.onSkipStop,
     this.onRemoveStop,
+    this.onMoveStopUp,
     required this.onOpenInGoogleMaps,
     required this.onRequestClearDestination,
   });
@@ -77,6 +78,7 @@ class JourneyGuidanceBanner extends StatelessWidget {
   final void Function(String stopId) onCompleteStop;
   final void Function(String stopId) onSkipStop;
   final void Function(String stopId)? onRemoveStop;
+  final void Function(String stopId)? onMoveStopUp;
   final VoidCallback onOpenInGoogleMaps;
   final VoidCallback onRequestClearDestination;
 
@@ -383,6 +385,18 @@ class JourneyGuidanceBanner extends StatelessWidget {
                             '${index + 1}. ${stop.name}',
                             style: theme.textTheme.labelSmall,
                           ),
+                          if (index > 0 && onMoveStopUp != null)
+                            IconButton(
+                              key: Key('move_stop_up_${stop.stopId}'),
+                              tooltip: 'Move stop earlier',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 26,
+                                minHeight: 26,
+                              ),
+                              icon: const Icon(Icons.arrow_upward, size: 15),
+                              onPressed: () => onMoveStopUp!(stop.stopId),
+                            ),
                           IconButton(
                             key: Key('complete_stop_${stop.stopId}'),
                             tooltip: 'Mark stop done',
