@@ -117,9 +117,13 @@ async def _run_explore_pipeline(
             CONTEXT_PRESET_CATEGORIES[payload.context_preset.lower()]
         )
     elif payload.categories:
-        search_categories = [c.strip().lower() for c in payload.categories if c.strip()]
+        search_categories = [
+            c.strip().lower() for c in payload.categories if c and c.strip()
+        ] or list(DEFAULT_CATEGORIES)
     else:
-        search_categories = list(prefs.categories or DEFAULT_CATEGORIES)
+        search_categories = [
+            c.strip().lower() for c in (prefs.categories or []) if c and c.strip()
+        ] or list(DEFAULT_CATEGORIES)
 
     discovery = DiscoveryService(
         registry=request.app.state.providers,
@@ -242,9 +246,13 @@ async def route_recommendations(
     elif payload.trip_purpose and payload.trip_purpose.lower() in TRIP_PURPOSE_CATEGORIES:
         search_categories = list(TRIP_PURPOSE_CATEGORIES[payload.trip_purpose.lower()])
     elif payload.categories:
-        search_categories = [c.strip().lower() for c in payload.categories if c.strip()]
+        search_categories = [
+            c.strip().lower() for c in payload.categories if c and c.strip()
+        ] or list(DEFAULT_CATEGORIES)
     else:
-        search_categories = list(prefs.categories or DEFAULT_CATEGORIES)
+        search_categories = [
+            c.strip().lower() for c in (prefs.categories or []) if c and c.strip()
+        ] or list(DEFAULT_CATEGORIES)
 
     route_service = RouteDiscoveryService(
         registry=request.app.state.providers,
@@ -261,6 +269,7 @@ async def route_recommendations(
         route_geometry=payload.route_geometry,
         route_id=payload.route_id,
         exclude_passed=payload.exclude_passed,
+        corridor_radius_meters=prefs.preferred_radius_meters,
     )
 
     engine = RecommendationEngine()

@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     geoapify_api_key: SecretStr | None = None
     ors_api_key: SecretStr | None = None
     graphhopper_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-2.5-flash"
 
     enable_overpass_dev_fallback: bool = False
     enable_google_adapter: bool = False
@@ -42,13 +44,17 @@ class Settings(BaseSettings):
     geoapify_daily_limit: int = 2400
     ors_daily_limit: int = 1600
     ors_per_minute_limit: int = 30
+    gemini_daily_limit: int = 400
+    gemini_per_minute_limit: int = 10
 
     guest_daily_explore_limit: int = 10
     guest_daily_route_limit: int = 4
     guest_daily_search_limit: int = 8
+    guest_daily_voice_limit: int = 25
     user_daily_explore_limit: int = 30
     user_daily_route_limit: int = 12
     user_daily_search_limit: int = 25
+    user_daily_voice_limit: int = 60
 
     cache_ttl_seconds: int = 1800
     cache_max_entries: int = 1000

@@ -55,6 +55,11 @@ class RequestBudgetGuard:
             return self._settings.geoapify_daily_limit, None
         if name == "ors":
             return self._settings.ors_daily_limit, self._settings.ors_per_minute_limit
+        if name == "gemini":
+            return (
+                self._settings.gemini_daily_limit,
+                self._settings.gemini_per_minute_limit,
+            )
         return None, None
 
     def _user_limit(self, tier: str, endpoint_group: str) -> int:
@@ -77,6 +82,12 @@ class RequestBudgetGuard:
                 self._settings.user_daily_search_limit
                 if is_signed_in
                 else self._settings.guest_daily_search_limit
+            )
+        if group == "voice":
+            return (
+                self._settings.user_daily_voice_limit
+                if is_signed_in
+                else self._settings.guest_daily_voice_limit
             )
         return self._settings.guest_daily_explore_limit
 

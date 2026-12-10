@@ -1,0 +1,385 @@
+"""Regression tests for strict GPS preferred-radius enforcement, corridor bounds, passed-place exclusion, and category fallback."""
+
+import pytest
+from app.core.budget import RequestBudgetGuard
+from app.core.cache import TTLCache
+from app.core.config import Settings
+from app.schemas.common import GeoPoint
+from app.schemas.place import CanonicalPlace
+from app.schemas.preferences import DEFAULT_CATEGORIES, UserPreferencesSchema
+from app.services.providers.base import PlacesProvider
+from app.services.providers.local_fixture_provider import (
+    LocalFixtureGeocodingProvider,
+    LocalFixtureRoutingProvider,
+)
+from app.services.providers.registry import ProviderRegistry
+from app.services.recommendation_engine import (
+    RecommendationEngine,
+    _normalize_preferred_categories,
+)
+from app.services.route_service import (
+    RouteDiscoveryService,
+    is_place_ahead_on_route,
+    project_point_onto_polyline,
+    slice_lookahead_route,
+)
+
+
+def _place(
+    pid: str,
+    name: str,
+    category: str,
+    distance_m: float = 500.0,
+    lat: float = 10.06,
+    lng: float = 76.62,
+    categories: list[str] | None = None,
+) -> CanonicalPlace:
+    return CanonicalPlace(
+        place_id=pid,
+        provider="local_fixture",
+        name=name,
+        category=category,
+        categories=categories or [category],
+        location=GeoPoint(latitude=lat, longitude=lng),
+        distance_meters=distance_m,
+        attribution="Synthetic",
+    )
+
+
+class _StubPlacesProvider(PlacesProvider):
+    """Returns a fixed set of places to isolate RouteDiscoveryService filtering logic."""
+
+    name = "stub_places"
+    attribution = "Stub"
+
+    def __init__(self, places: list[CanonicalPlace]) -> None:
+        self._places = places
+        self.observed_radii: list[int] = []
+
+    async def search_nearby(
+        self,
+        center: GeoPoint,
+        radius_meters: int,
+        categories: list[str],
+        limit: int = 20,
+    ) -> list[CanonicalPlace]:
+        self.observed_radii.append(radius_meters)
+        return list(self._places)
+
+    async def get_place_details(self, place_id: str) -> CanonicalPlace | None:
+        return next((p for p in self._places if p.place_id == place_id), None)
+
+
+def _make_route_service(places: list[CanonicalPlace]) -> tuple[RouteDiscoveryService, _StubPlacesProvider]:
+    settings = Settings(
+        app_env="development",
+        debug=True,
+        database_url="sqlite+aiosqlite:///:memory:",
+        places_provider="local_fixture",
+        routing_provider="local_fixture",
+        geocoding_provider="local_fixture",
+    )
+    stub = _StubPlacesProvider(places)
+    registry = ProviderRegistry(
+        places=stub,
+        routing=LocalFixtureRoutingProvider(),
+        geocoding=LocalFixtureGeocodingProvider(),
+        places_dev_fallback=None,
+    )
+    service = RouteDiscoveryService(
+        registry=registry,
+        cache=TTLCache(ttl_seconds=60, max_entries=100),
+        budget=RequestBudgetGuard(settings=settings),
+    )
+    return service, stub
+
+
+def test_explore_engine_strictly_enforces_saved_interests_and_radius() -> None:
+    engine = RecommendationEngine()
+    prefs = UserPreferencesSchema(
+        categories=["cafe"],
+        preferred_radius_meters=1500,
+    )
+    candidates = [
+        _place("p1", "Close Cafe", "cafe", 600.0),
+        _place("p2", "Far Cafe", "cafe", 2400.0),
+        _place("p3", "Unwanted Fuel", "fuel", 400.0),
+    ]
+
+    scored = engine.score_explore_candidates(
+        candidates=candidates,
+        preferences=prefs,
+        radius_meters=1500,
+    )
+    ids = [item.place.place_id for item in scored]
+    assert ids == ["p1"]
+
+
+def test_route_engine_strictly_enforces_saved_interests_without_manual_category() -> None:
+    engine = RecommendationEngine()
+    prefs = UserPreferencesSchema(
+        categories=["restaurant", "tourist_attraction"],
+        preferred_radius_meters=2000,
+    )
+    candidates = [
+        _place("r1", "Spice Kitchen", "restaurant", 1100.0),
+        _place("r2", "Highway Petrol", "fuel", 900.0),
+        _place("r3", "Hill Viewpoint", "tourist_attraction", 2500.0),
+        _place("r4", "Random Shop", "other", 500.0),
+    ]
+
+    scored = engine.score_route_candidates(
+        candidates=candidates,
+        preferences=prefs,
+        max_detour_minutes=15,
+        corridor_distances={"r1": 200.0, "r2": 100.0, "r3": 400.0, "r4": 50.0},
+    )
+    ids = {item.place.place_id for item in scored}
+    assert ids == {"r1", "r3"}
+
+
+def test_empty_null_and_whitespace_categories_fallback_to_defaults() -> None:
+    engine = RecommendationEngine()
+    assert _normalize_preferred_categories([]) == set(DEFAULT_CATEGORIES)
+    assert _normalize_preferred_categories(None) == set(DEFAULT_CATEGORIES)
+    assert _normalize_preferred_categories(["", "   ", "\t"]) == set(DEFAULT_CATEGORIES)
+    assert _normalize_preferred_categories(["  Cafe ", ""]) == {"cafe"}
+
+    candidates = [
+        _place("c_cafe", "Default Cafe", "cafe", 300.0),
+        _place("c_other", "Unlisted Hardware", "hardware", 200.0),
+    ]
+
+    for raw_cats in ([], ["   ", ""]):
+        prefs = UserPreferencesSchema(categories=raw_cats, preferred_radius_meters=2000)
+        explore_ids = [
+            i.place.place_id
+            for i in engine.score_explore_candidates(
+                candidates=candidates, preferences=prefs, radius_meters=2000
+            )
+        ]
+        route_ids = [
+            i.place.place_id
+            for i in engine.score_route_candidates(
+                candidates=candidates, preferences=prefs, max_detour_minutes=15
+            )
+        ]
+        assert explore_ids == ["c_cafe"]
+        assert route_ids == ["c_cafe"]
+
+    # Null categories via model_construct also falls back cleanly to DEFAULT_CATEGORIES
+    null_prefs = UserPreferencesSchema.model_construct(
+        categories=None,
+        preferred_radius_meters=2000,
+    )
+    null_route_ids = [
+        i.place.place_id
+        for i in engine.score_route_candidates(
+            candidates=candidates, preferences=null_prefs, max_detour_minutes=15
+        )
+    ]
+    assert null_route_ids == ["c_cafe"]
+
+
+@pytest.mark.asyncio
+async def test_route_discovery_strictly_enforces_small_preferred_radius_and_excludes_passed() -> None:
+    # Straight east-west route at lat=10.06 (~109.5 m per 0.001 deg lng).
+    # User is at lng=76.620 (vertex 2); vertices 0..1 are behind the user; 3..10 are ahead.
+    full_route = [
+        GeoPoint(latitude=10.06, longitude=76.600 + (i * 0.010)) for i in range(11)
+    ]
+    origin = GeoPoint(latitude=10.06, longitude=76.620)
+    destination = full_route[-1]
+
+    # Small preferred radius: 400 m (must NOT be silently clamped to 500 m or expanded to 5 km)
+    within_ahead = _place(
+        "p_in",
+        "Ahead Cafe 300m",
+        "cafe",
+        lat=10.060,
+        lng=76.6227,  # ~296 m east (ahead)
+    )
+    outside_ahead = _place(
+        "p_out",
+        "Ahead Cafe 1500m",
+        "cafe",
+        lat=10.060,
+        lng=76.6340,  # ~1530 m east (ahead, but > 400 m preferred radius!)
+    )
+    passed_behind = _place(
+        "p_passed",
+        "Behind Cafe 300m",
+        "cafe",
+        lat=10.060,
+        lng=76.6170,  # ~328 m west (behind user on route, > 150 m behind tolerance!)
+    )
+
+    service, stub = _make_route_service([within_ahead, outside_ahead, passed_behind])
+    res = await service.discover_along_route(
+        origin=origin,
+        destination=destination,
+        categories=["cafe"],
+        user_key="u-radius",
+        route_geometry=full_route,
+        route_id="r-test",
+        exclude_passed=True,
+        corridor_radius_meters=400,
+    )
+
+    returned_ids = [p.place_id for p in res.places]
+    assert returned_ids == ["p_in"]
+    assert all(r == 400 for r in stub.observed_radii)
+
+
+@pytest.mark.asyncio
+async def test_route_discovery_enforces_lateral_corridor_cap_at_2000m() -> None:
+    # User sets a 4000 m preferred radius; lateral corridor must remain capped at 2000 m.
+    full_route = [
+        GeoPoint(latitude=10.06, longitude=76.620 + (i * 0.010)) for i in range(6)
+    ]
+    origin = full_route[0]
+    destination = full_route[-1]
+
+    # Place 1: ~1100 m ahead, ~500 m north of route -> within 4000 m GPS radius AND <= 2000 m corridor
+    inside_corridor = _place(
+        "p_ok",
+        "On-Corridor Cafe",
+        "cafe",
+        lat=10.0645,
+        lng=76.630,
+    )
+    # Place 2: ~1100 m east, ~2500 m north of route -> ~2730 m from GPS (<= 4000 m),
+    # BUT ~2500 m off the route (> 2000 m lateral corridor cap!) -> MUST be excluded!
+    outside_corridor = _place(
+        "p_off_corridor",
+        "Too Far Off Route Cafe",
+        "cafe",
+        lat=10.0825,
+        lng=76.630,
+    )
+
+    service, stub = _make_route_service([inside_corridor, outside_corridor])
+    res = await service.discover_along_route(
+        origin=origin,
+        destination=destination,
+        categories=["cafe"],
+        user_key="u-corridor",
+        route_geometry=full_route,
+        route_id="r-corridor",
+        exclude_passed=True,
+        corridor_radius_meters=4000,
+    )
+
+    returned_ids = [p.place_id for p in res.places]
+    assert returned_ids == ["p_ok"]
+    assert all(r == 2000 for r in stub.observed_radii)
+
+
+def test_slice_lookahead_route_caps_sampling_to_upcoming_segment() -> None:
+    # ~55 km east-west polyline (0.05 deg lng ~ 5.5 km near equator)
+    polyline = [
+        GeoPoint(latitude=10.06, longitude=76.60 + (i * 0.05)) for i in range(11)
+    ]
+    window = slice_lookahead_route(polyline, max_lookahead_meters=10000.0)
+    assert len(window) < len(polyline)
+    assert window[0] == polyline[0]
+    assert window[-1].longitude < polyline[-1].longitude
+
+
+@pytest.mark.asyncio
+async def test_chainage_excludes_passed_and_keeps_upcoming_on_sparse_straight_segment() -> None:
+    # Ultra-sparse 2-vertex straight highway segment (~11 km long, NO intermediate vertices!)
+    sparse_route = [
+        GeoPoint(latitude=10.06, longitude=76.600),
+        GeoPoint(latitude=10.06, longitude=76.700),
+    ]
+    # Live GPS is ~5.5 km into the segment
+    live_gps = GeoPoint(latitude=10.06, longitude=76.650)
+    destination = sparse_route[-1]
+
+    # Recently passed: ~300 m behind live GPS on the SAME sparse segment
+    recently_passed = _place(
+        "p_sparse_passed",
+        "Passed Highway Tea",
+        "cafe",
+        lat=10.060,
+        lng=76.6472,  # ~307 m west (behind)
+    )
+    # Within GPS tolerance (~80 m behind live GPS, < 150 m tolerance -> kept!)
+    within_gps_tolerance = _place(
+        "p_gps_tol",
+        "Right Beside Me Cafe",
+        "cafe",
+        lat=10.060,
+        lng=76.6493,  # ~77 m west (within 150 m tolerance)
+    )
+    # Upcoming: ~450 m ahead on the SAME sparse segment
+    upcoming = _place(
+        "p_sparse_ahead",
+        "Upcoming Highway Cafe",
+        "cafe",
+        lat=10.060,
+        lng=76.6541,  # ~449 m east (ahead)
+    )
+    # Genuinely off-route: ~450 m east, ~2400 m north (> 2000 m lateral corridor)
+    off_route = _place(
+        "p_sparse_off_route",
+        "Far North Cafe",
+        "cafe",
+        lat=10.0816,
+        lng=76.6541,
+    )
+
+    service, _ = _make_route_service(
+        [recently_passed, within_gps_tolerance, upcoming, off_route]
+    )
+    res = await service.discover_along_route(
+        origin=live_gps,
+        destination=destination,
+        categories=["cafe"],
+        user_key="u-sparse",
+        route_geometry=sparse_route,
+        route_id="r-sparse",
+        exclude_passed=True,
+        corridor_radius_meters=3000,
+    )
+
+    returned_ids = {p.place_id for p in res.places}
+    assert returned_ids == {"p_gps_tol", "p_sparse_ahead"}
+
+
+def test_chainage_handles_curved_route_and_gps_tolerance_boundaries() -> None:
+    # 90-degree curved L-shaped route: east 2.2 km then north 2.2 km
+    curved_route = [
+        GeoPoint(latitude=10.060, longitude=76.600),
+        GeoPoint(latitude=10.060, longitude=76.620),
+        GeoPoint(latitude=10.080, longitude=76.620),
+    ]
+    # Live GPS has rounded the corner and is ~550 m north on leg 2
+    live_gps = GeoPoint(latitude=10.065, longitude=76.620)
+    user_progress, lateral, seg_idx = project_point_onto_polyline(live_gps, curved_route)
+    assert seg_idx == 1
+    assert lateral < 5.0
+    assert user_progress > 2500.0
+
+    # Place back on leg 1 (already passed before the corner)
+    passed_leg1 = GeoPoint(latitude=10.060, longitude=76.615)
+    # Place ~100 m behind on leg 2 (within 150 m GPS tolerance)
+    near_behind_leg2 = GeoPoint(latitude=10.0641, longitude=76.620)
+    # Place ~250 m behind on leg 2 (beyond 150 m GPS tolerance)
+    far_behind_leg2 = GeoPoint(latitude=10.0627, longitude=76.620)
+    # Place ~400 m ahead on leg 2
+    ahead_leg2 = GeoPoint(latitude=10.0686, longitude=76.620)
+
+    assert is_place_ahead_on_route(
+        passed_leg1, curved_route, user_location=live_gps
+    ) is False
+    assert is_place_ahead_on_route(
+        near_behind_leg2, curved_route, user_location=live_gps
+    ) is True
+    assert is_place_ahead_on_route(
+        far_behind_leg2, curved_route, user_location=live_gps
+    ) is False
+    assert is_place_ahead_on_route(
+        ahead_leg2, curved_route, user_location=live_gps
+    ) is True

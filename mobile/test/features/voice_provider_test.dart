@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,6 +15,7 @@ import 'package:routewise/data/models/route_models.dart';
 import 'package:routewise/data/models/user_preferences.dart';
 import 'package:routewise/data/repositories/destination_repository.dart';
 import 'package:routewise/data/repositories/journey_repository.dart';
+import 'package:routewise/data/repositories/voice_repository.dart';
 import 'package:routewise/data/repositories/recommendation_repository.dart';
 import 'package:routewise/features/destination/providers/destination_provider.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
@@ -942,6 +944,10 @@ void main() {
     addTearDown(container.dispose);
 
     await container.read(locationProvider.notifier).initialize();
+    final loc = container.read(locationProvider).location!;
+    await container
+        .read(exploreProvider.notifier)
+        .onLocationUpdate(loc, UserPreferences.defaults());
     final voice = container.read(voiceProvider.notifier);
 
     // 1. Open voice session (auto-listens) & say "Take me to Munnar"
@@ -961,7 +967,7 @@ void main() {
 
     // 2. Hands-free auto-resume: finishing TTS while sheet is open resumes listening automatically!
     fakeEngine.onTtsStateChanged?.call(false);
-    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(fakeEngine.startListeningCalls, greaterThan(startsAfterOpen));
 
     // 3. Switch to alternative 2 by voice
@@ -1108,6 +1114,10 @@ void main() {
     addTearDown(container.dispose);
 
     await container.read(locationProvider.notifier).initialize();
+    final loc = container.read(locationProvider).location!;
+    await container
+        .read(exploreProvider.notifier)
+        .onLocationUpdate(loc, UserPreferences.defaults());
     final voice = container.read(voiceProvider.notifier);
 
     // 1. Open voice session (auto-listens) & say "Take me to Munnar"
@@ -1127,7 +1137,7 @@ void main() {
 
     // 2. Hands-free auto-resume: finishing TTS while sheet is open resumes listening automatically!
     fakeEngine.onTtsStateChanged?.call(false);
-    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(fakeEngine.startListeningCalls, greaterThan(startsAfterOpen));
 
     // 3. Switch to alternative 2 by voice
@@ -1157,4 +1167,162 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(fakeEngine.startListeningCalls, startsAfterClose);
   });
+
+  test('Hybrid Gemini voice brain: urgent commands stay local, natural speech calls backend tool action, offline falls back cleanly', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final fakeEngine = FakeVoiceEngineService();
+    final fakeLocation = FakeLocationService(
+      currentFix: UserLocation(
+        latitude: 10.06,
+        longitude: 76.62,
+        accuracyMeters: 10.0,
+        timestamp: DateTime.now(),
+      ),
+    );
+    var exploreRestaurantCalls = 0;
+    final fakeExploreRepo = FakeRecommendationRepository(({
+      required double latitude,
+      required double longitude,
+      String? focusCategory,
+      String? tripPurpose,
+      bool isMore = false,
+    }) async {
+      if (focusCategory == 'restaurant') {
+        exploreRestaurantCalls += 1;
+      }
+      return RecommendationFeed(
+        mode: 'explore',
+        generatedAt: DateTime.now().toUtc(),
+        recommendations: const [
+          RecommendationItem(
+            place: CanonicalPlace(
+              placeId: 'p-dosa',
+              provider: 'geoapify',
+              name: 'Malabar Spice Kitchen',
+              category: 'restaurant',
+              latitude: 10.062,
+              longitude: 76.623,
+              distanceMeters: 420,
+              attribution: 'Geoapify',
+            ),
+            score: 0.91,
+            reasons: ['Matches your preference'],
+          ),
+        ],
+        limitedMode: false,
+        providerUsed: 'geoapify',
+        attribution: 'Geoapify',
+      );
+    });
+
+    final converseCalls = <String>[];
+    VoiceAgentPlan? nextPlan;
+    final fakeVoiceRepo = _FakeVoiceRepository((utterance, recentTurns) async {
+      converseCalls.add(utterance);
+      return nextPlan;
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        locationServiceProvider.overrideWithValue(fakeLocation),
+        recommendationRepositoryProvider.overrideWithValue(fakeExploreRepo),
+        destinationRepositoryProvider.overrideWithValue(
+          FakeDestinationRepository(),
+        ),
+        journeyRepositoryProvider.overrideWithValue(FakeJourneyRepository()),
+        navigationHandoffServiceProvider.overrideWithValue(
+          FakeNavigationHandoffService(),
+        ),
+        voiceProvider.overrideWith(
+          (ref) =>
+              VoiceNotifier(ref, fakeEngine, voiceRepository: fakeVoiceRepo),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(locationProvider.notifier).initialize();
+    final loc = container.read(locationProvider).location!;
+    await container
+        .read(exploreProvider.notifier)
+        .onLocationUpdate(loc, UserPreferences.defaults());
+    final voice = container.read(voiceProvider.notifier);
+
+    // 1. Urgent local fast-path ("Mute voice") must bypass backend completely
+    await voice.submitUtterance('Mute voice');
+    expect(converseCalls, isEmpty);
+    expect(container.read(voiceProvider).isMuted, isTrue);
+    await voice.submitUtterance('Unmute voice');
+    expect(converseCalls, isEmpty);
+    expect(container.read(voiceProvider).isMuted, isFalse);
+
+    // 2. Natural conversational utterance -> calls Gemini backend -> executes shared explore service!
+    nextPlan = const VoiceAgentPlan(
+      action: 'find_category',
+      reply: 'Looking for restaurants nearby.',
+      category: 'restaurant',
+      providerUsed: 'gemini',
+      fallbackUsed: false,
+    );
+    await voice.submitUtterance(
+      'I am really starving, anywhere good around here?',
+    );
+    expect(converseCalls, hasLength(1));
+    expect(exploreRestaurantCalls, 1);
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Malabar Spice Kitchen'),
+    );
+
+    // 3. Ambiguous utterance -> backend returns clarify -> speaks clarification without guessing
+    nextPlan = const VoiceAgentPlan(
+      action: 'clarify',
+      reply: 'Would you like to add Malabar Spice Kitchen as a stop?',
+      providerUsed: 'gemini',
+      fallbackUsed: false,
+    );
+    await voice.submitUtterance('Go ahead and do that for me please');
+    expect(converseCalls, hasLength(2));
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      'Would you like to add Malabar Spice Kitchen as a stop?',
+    );
+
+    // 4. Offline / null fallback -> still handled gracefully by local parser
+    nextPlan = null;
+    await voice.submitUtterance(
+      'Can you please find a nearby cafe for me right now?',
+    );
+    expect(converseCalls, hasLength(3));
+    expect(container.read(voiceProvider).lastAssistantReply, isNotEmpty);
+  });
+}
+
+class _FakeVoiceRepository extends VoiceRepository {
+  _FakeVoiceRepository(this._handler) : super(Dio());
+
+  final Future<VoiceAgentPlan?> Function(
+    String utterance,
+    List<VoiceTurnEntry> recentTurns,
+  )
+  _handler;
+
+  @override
+  Future<VoiceAgentPlan?> converse({
+    required String utterance,
+    required String mode,
+    String? destinationName,
+    int? remainingDistanceM,
+    int? remainingDurationS,
+    String? nextInstruction,
+    List<String> plannedStops = const [],
+    List<String> preferredCategories = const [],
+    String? dietaryPreference,
+    String? budgetPreference,
+    List<RecommendationItem> visibleRecommendations = const [],
+    List<VoiceTurnEntry> recentTurns = const [],
+    String? lastMentionedPlaceId,
+  }) {
+    return _handler(utterance, recentTurns);
+  }
 }

@@ -1,6 +1,7 @@
 """Destination-mode route computation, corridor point sampling, and top-K detour estimation."""
 
 import logging
+import math
 from dataclasses import dataclass
 
 from app.core.budget import RequestBudgetGuard
@@ -58,13 +59,79 @@ def sample_corridor_points(
     return samples
 
 
+def _cumulative_distances_meters(polyline: list[GeoPoint]) -> list[float]:
+    """Return cumulative along-route distance in meters for each polyline vertex."""
+    if not polyline:
+        return []
+    cum = [0.0]
+    for i in range(1, len(polyline)):
+        cum.append(cum[-1] + haversine_meters(polyline[i - 1], polyline[i]))
+    return cum
+
+
+def project_point_onto_polyline(
+    point: GeoPoint,
+    polyline: list[GeoPoint],
+) -> tuple[float, float, int]:
+    """Project point onto polyline segments, returning (chainage_m, lateral_dist_m, seg_idx).
+
+    Uses local equirectangular tangent-plane projection per segment so sparse straight
+    segments and curved segments both yield accurate continuous along-route progress.
+    """
+    if not polyline:
+        return 0.0, float("inf"), 0
+    if len(polyline) == 1:
+        return 0.0, haversine_meters(point, polyline[0]), 0
+
+    cum = _cumulative_distances_meters(polyline)
+    best_dist = float("inf")
+    best_chainage = 0.0
+    best_seg_idx = 0
+
+    for i in range(len(polyline) - 1):
+        a = polyline[i]
+        b = polyline[i + 1]
+        seg_len = cum[i + 1] - cum[i]
+
+        lat0 = math.radians((a.latitude + b.latitude) * 0.5)
+        m_per_lat = 111320.0
+        m_per_lng = 111320.0 * max(1e-6, math.cos(lat0))
+
+        dx = (b.longitude - a.longitude) * m_per_lng
+        dy = (b.latitude - a.latitude) * m_per_lat
+        seg_len_sq = (dx * dx) + (dy * dy)
+
+        if seg_len_sq <= 1e-9:
+            t = 0.0
+        else:
+            px = (point.longitude - a.longitude) * m_per_lng
+            py = (point.latitude - a.latitude) * m_per_lat
+            t = max(0.0, min(1.0, ((px * dx) + (py * dy)) / seg_len_sq))
+
+        proj = GeoPoint(
+            latitude=a.latitude + t * (b.latitude - a.latitude),
+            longitude=a.longitude + t * (b.longitude - a.longitude),
+        )
+        dist = haversine_meters(point, proj)
+        chainage = cum[i] + (t * seg_len)
+        if dist < best_dist - 1e-6 or (
+            abs(dist - best_dist) <= 1e-6 and chainage >= best_chainage
+        ):
+            best_dist = dist
+            best_chainage = chainage
+            best_seg_idx = i
+
+    return best_chainage, best_dist, best_seg_idx
+
+
 def min_distance_to_polyline_meters(
     point: GeoPoint, polyline: list[GeoPoint]
 ) -> float:
-    """Compute straight-line distance from point to nearest vertex on polyline."""
+    """Compute shortest straight-line distance from point to any segment on polyline."""
     if not polyline:
         return float("inf")
-    return min(haversine_meters(point, vertex) for vertex in polyline)
+    _, dist, _ = project_point_onto_polyline(point, polyline)
+    return dist
 
 
 def nearest_vertex_index(point: GeoPoint, polyline: list[GeoPoint]) -> int:
@@ -80,36 +147,72 @@ def nearest_vertex_index(point: GeoPoint, polyline: list[GeoPoint]) -> int:
 def slice_remaining_route(
     polyline: list[GeoPoint], current_location: GeoPoint
 ) -> tuple[list[GeoPoint], int]:
-    """Slice a route polyline from the user's current position forward to destination."""
+    """Slice a route polyline from the user's projected position forward to destination."""
     if len(polyline) < 2:
         return list(polyline), 0
-    user_idx = nearest_vertex_index(current_location, polyline)
+    _, _, seg_idx = project_point_onto_polyline(current_location, polyline)
     # Keep current location as first point so corridor sampling starts ahead of the user.
-    remaining = [current_location, *polyline[user_idx + 1 :]]
+    remaining = [current_location, *polyline[seg_idx + 1 :]]
     if len(remaining) < 2:
         remaining = [current_location, polyline[-1]]
-    return remaining, user_idx
+    return remaining, seg_idx
+
+
+def slice_lookahead_route(
+    remaining_polyline: list[GeoPoint], max_lookahead_meters: float
+) -> list[GeoPoint]:
+    """Limit corridor sampling to the upcoming segment ahead of the user's current GPS."""
+    if len(remaining_polyline) < 2 or max_lookahead_meters <= 0:
+        return list(remaining_polyline)
+    window: list[GeoPoint] = [remaining_polyline[0]]
+    accumulated = 0.0
+    for idx in range(1, len(remaining_polyline)):
+        prev = remaining_polyline[idx - 1]
+        curr = remaining_polyline[idx]
+        seg = haversine_meters(prev, curr)
+        if accumulated + seg >= max_lookahead_meters and seg > 0.0:
+            frac = max(0.0, min(1.0, (max_lookahead_meters - accumulated) / seg))
+            window.append(
+                GeoPoint(
+                    latitude=prev.latitude + frac * (curr.latitude - prev.latitude),
+                    longitude=prev.longitude + frac * (curr.longitude - prev.longitude),
+                )
+            )
+            break
+        window.append(curr)
+        accumulated += seg
+    return window
 
 
 def is_place_ahead_on_route(
     place_location: GeoPoint,
     full_polyline: list[GeoPoint],
-    user_vertex_idx: int,
+    user_vertex_idx: int = 0,
     behind_tolerance_meters: float = 150.0,
+    *,
+    user_location: GeoPoint | None = None,
+    user_progress_meters: float | None = None,
 ) -> bool:
-    """Return False if a place's nearest vertex is meaningfully behind the user's progress."""
-    if len(full_polyline) < 2 or user_vertex_idx <= 0:
+    """Return False if a place's projected route chainage is behind the user's progress."""
+    if len(full_polyline) < 2:
         return True
-    place_idx = nearest_vertex_index(place_location, full_polyline)
-    if place_idx >= user_vertex_idx:
+
+    if user_progress_meters is not None:
+        user_chainage = user_progress_meters
+    elif user_location is not None:
+        user_chainage, _, _ = project_point_onto_polyline(user_location, full_polyline)
+    else:
+        if user_vertex_idx <= 0:
+            return True
+        cum = _cumulative_distances_meters(full_polyline)
+        clamped_idx = min(user_vertex_idx, len(cum) - 1)
+        user_chainage = cum[clamped_idx]
+
+    if user_chainage <= 0.0:
         return True
-    # Compute arc-length behind user_vertex_idx
-    behind_m = 0.0
-    for i in range(place_idx, user_vertex_idx):
-        behind_m += haversine_meters(full_polyline[i], full_polyline[i + 1])
-        if behind_m > behind_tolerance_meters:
-            return False
-    return True
+
+    place_chainage, _, _ = project_point_onto_polyline(place_location, full_polyline)
+    return place_chainage >= (user_chainage - behind_tolerance_meters)
 
 
 @dataclass(frozen=True)
@@ -381,11 +484,19 @@ class RouteDiscoveryService:
                 )
 
         full_polyline = base_route.geometry_points or [origin, destination]
+        user_progress_m, _, _ = project_point_onto_polyline(origin, full_polyline)
         remaining_polyline, user_vertex_idx = slice_remaining_route(
             full_polyline, origin
         )
+        preferred_radius_m = max(1, int(corridor_radius_meters))
+        # Honor preferred_radius_meters directly as the forward lookahead and max
+        # geographic range from live GPS; cap lateral off-route width at 2 km.
+        lookahead_m = float(preferred_radius_m)
+        lateral_corridor_m = float(min(preferred_radius_m, 2000))
+        discovery_radius_m = min(preferred_radius_m, 2000)
+        lookahead_polyline = slice_lookahead_route(remaining_polyline, lookahead_m)
         sample_points = sample_corridor_points(
-            remaining_polyline, max_samples=max_corridor_samples
+            lookahead_polyline, max_samples=max_corridor_samples
         )
 
         all_places: list[CanonicalPlace] = []
@@ -397,7 +508,7 @@ class RouteDiscoveryService:
         for idx, pt in enumerate(sample_points):
             disc = await self._discovery.discover_nearby(
                 center=pt,
-                radius_meters=corridor_radius_meters,
+                radius_meters=discovery_radius_m,
                 categories=categories,
                 user_key=user_key,
                 user_tier=user_tier,
@@ -417,19 +528,24 @@ class RouteDiscoveryService:
         deduped = deduplicate_places(all_places)
         corridor_distances: dict[str, float] = {}
         filtered: list[CanonicalPlace] = []
-        max_corridor_m = float(corridor_radius_meters * 1.5)
+        max_gps_distance_m = float(preferred_radius_m)
 
         for p in deduped:
             if exclude_passed and not is_place_ahead_on_route(
-                p.location, full_polyline, user_vertex_idx
+                p.location,
+                full_polyline,
+                user_vertex_idx,
+                user_progress_meters=user_progress_m,
             ):
                 continue
+            dist_from_origin = round(haversine_meters(origin, p.location), 1)
+            if dist_from_origin > max_gps_distance_m:
+                continue
             dist_to_route = round(
-                min_distance_to_polyline_meters(p.location, remaining_polyline), 1
+                min_distance_to_polyline_meters(p.location, lookahead_polyline), 1
             )
-            if dist_to_route <= max_corridor_m:
+            if dist_to_route <= lateral_corridor_m:
                 corridor_distances[p.place_id] = dist_to_route
-                dist_from_origin = round(haversine_meters(origin, p.location), 1)
                 filtered.append(p.model_copy(update={"distance_meters": dist_from_origin}))
 
         # Pre-sort by closeness to corridor to compute true routing detour only for top K

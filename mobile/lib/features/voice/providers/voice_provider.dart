@@ -8,6 +8,7 @@ import 'package:routewise/data/models/journey_models.dart';
 import 'package:routewise/data/models/recommendation.dart';
 import 'package:routewise/data/models/route_models.dart';
 import 'package:routewise/data/repositories/destination_repository.dart';
+import 'package:routewise/data/repositories/voice_repository.dart';
 import 'package:routewise/features/destination/providers/destination_provider.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
 import 'package:routewise/features/journey/providers/journey_provider.dart';
@@ -118,6 +119,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   VoiceNotifier(
     this._ref,
     this._engine, {
+    this.voiceRepository,
     this.parser = const VoiceIntentParser(),
     DateTime Function()? clock,
     this.contextTtl = const Duration(seconds: 120),
@@ -264,12 +266,35 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
 
   final Ref _ref;
   final VoiceEngineService _engine;
+  final VoiceRepository? voiceRepository;
   final VoiceIntentParser parser;
   final DateTime Function() _clock;
   final Duration contextTtl;
   final Duration autoResumeDelay;
   final Set<String> _announcedPlaceIds = <String>{};
   final Set<String> _spokenTurnBuckets = <String>{};
+  final List<VoiceTurnEntry> _recentTurns = <VoiceTurnEntry>[];
+
+  /// Safety/urgent commands that must always execute locally in <5ms without waiting for network.
+  static const Set<VoiceIntentType> _urgentLocalIntents = <VoiceIntentType>{
+    VoiceIntentType.stopSpeaking,
+    VoiceIntentType.muteVoice,
+    VoiceIntentType.unmuteVoice,
+    VoiceIntentType.endSession,
+    VoiceIntentType.startNavigation,
+    VoiceIntentType.nextTurn,
+    VoiceIntentType.repeatLast,
+  };
+
+  void _recordTurn(String role, String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    _recentTurns.add(VoiceTurnEntry(role: role, text: trimmed));
+    if (_recentTurns.length > 6) {
+      _recentTurns.removeRange(0, _recentTurns.length - 6);
+    }
+  }
+
   DateTime? _lastAutoAnnouncementAt;
   DateTime? _lastTurnAnnouncementAt;
   int _sessionToken = 0;
@@ -604,6 +629,8 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   }
 
   Future<void> stopSpeaking() async {
+    _shouldAutoResumeListeningAfterReply = false;
+    _autoResumeTimer?.cancel();
     await _engine.stopSpeaking();
     if (!mounted) return;
     state = state.copyWith(isSpeaking: false);
@@ -624,6 +651,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       clearPendingAction: clearPending && pendingAction == null,
       clearError: true,
     );
+    _recordTurn('assistant', message);
     final voiceEnabled = _ref
         .read(preferencesProvider)
         .preferences
@@ -744,6 +772,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       // Only record accepted utterances so a repeat after low-confidence rejection succeeds.
       _lastSubmittedNormalized = normalized;
       _lastSubmittedAt = now;
+      _recordTurn('user', cleaned);
 
       final parsed = parser.parse(cleaned);
       final destState = _ref.read(destinationProvider);
@@ -774,14 +803,60 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
           journeyNotifier: journeyNotifier,
         );
       } else {
-        await _executeIntent(
-          parsed,
-          destState: destState,
-          destNotifier: destNotifier,
-          exploreNotifier: exploreNotifier,
-          journeyState: journeyState,
-          journeyNotifier: journeyNotifier,
-        );
+        final wordCount = cleaned
+            .split(RegExp(r'\s+'))
+            .where((w) => w.isNotEmpty)
+            .length;
+        final shouldConsultBackend =
+            voiceRepository != null &&
+            !_urgentLocalIntents.contains(parsed.type) &&
+            (parsed.type == VoiceIntentType.unknown || wordCount >= 6);
+
+        VoiceAgentPlan? backendPlan;
+        if (shouldConsultBackend) {
+          backendPlan = await _converseWithBackend(
+            cleaned,
+            destState: destState,
+            journeyState: journeyState,
+          );
+        }
+
+        if (backendPlan != null) {
+          final plannedIntent = backendPlan.toParsedIntent(cleaned);
+          if (plannedIntent != null) {
+            await _executeIntent(
+              plannedIntent,
+              destState: destState,
+              destNotifier: destNotifier,
+              exploreNotifier: exploreNotifier,
+              journeyState: journeyState,
+              journeyNotifier: journeyNotifier,
+            );
+          } else if (backendPlan.reply.isNotEmpty) {
+            await _reply(
+              backendPlan.reply,
+              clearPending: backendPlan.action != 'clarify',
+            );
+          } else {
+            await _executeIntent(
+              parsed,
+              destState: destState,
+              destNotifier: destNotifier,
+              exploreNotifier: exploreNotifier,
+              journeyState: journeyState,
+              journeyNotifier: journeyNotifier,
+            );
+          }
+        } else {
+          await _executeIntent(
+            parsed,
+            destState: destState,
+            destNotifier: destNotifier,
+            exploreNotifier: exploreNotifier,
+            journeyState: journeyState,
+            journeyNotifier: journeyNotifier,
+          );
+        }
       }
       if (mounted && state.inputStatus == VoiceInputStatus.processing) {
         state = state.copyWith(inputStatus: VoiceInputStatus.recognized);
@@ -1378,8 +1453,60 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         return;
     }
   }
+
+  Future<VoiceAgentPlan?> _converseWithBackend(
+    String utterance, {
+    required DestinationState destState,
+    required JourneyControllerState journeyState,
+  }) async {
+    final repo = voiceRepository;
+    if (repo == null) return null;
+    final prefs = _ref.read(preferencesProvider).preferences;
+    final mode = journeyState.isActive
+        ? 'navigating'
+        : (destState.isActive ? 'preview' : 'explore');
+    final destinationName = journeyState.isActive
+        ? journeyState.journey?.originalDestination.name
+        : destState.activeDestination?.name;
+    final remainingDistanceM =
+        (journeyState.remainingDistanceMeters ??
+                destState.routePlan?.distanceMeters)
+            ?.round();
+    final remainingDurationS =
+        (journeyState.remainingDurationSeconds ??
+                destState.routePlan?.durationSeconds)
+            ?.round();
+    final nextInstruction = journeyState.currentStep?.instruction;
+    final plannedStops = journeyState.isActive
+        ? (journeyState.journey?.remainingStops ?? const <JourneyStop>[])
+              .map((s) => s.name)
+              .toList(growable: false)
+        : destState.plannedStops.map((s) => s.name).toList(growable: false);
+
+    return repo.converse(
+      utterance: utterance,
+      mode: mode,
+      destinationName: destinationName,
+      remainingDistanceM: remainingDistanceM,
+      remainingDurationS: remainingDurationS,
+      nextInstruction: nextInstruction,
+      plannedStops: plannedStops,
+      preferredCategories: prefs.categories,
+      dietaryPreference: prefs.dietaryPreferences.isNotEmpty
+          ? prefs.dietaryPreferences.join(', ')
+          : null,
+      budgetPreference: prefs.pricePreference,
+      visibleRecommendations: _activeVisibleItems().take(6).toList(),
+      recentTurns: List<VoiceTurnEntry>.from(_recentTurns),
+      lastMentionedPlaceId: state.lastMentionedPlaceId,
+    );
+  }
 }
 
 final voiceProvider = StateNotifierProvider<VoiceNotifier, VoiceState>((ref) {
-  return VoiceNotifier(ref, ref.watch(voiceEngineServiceProvider));
+  return VoiceNotifier(
+    ref,
+    ref.watch(voiceEngineServiceProvider),
+    voiceRepository: ref.watch(voiceRepositoryProvider),
+  );
 });

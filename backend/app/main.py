@@ -17,6 +17,7 @@ from app.core.database import create_engine_and_sessionmaker
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.services.providers.registry import ProviderRegistry
+from app.services.voice_agent_service import GeminiVoiceAgentService
 
 access_logger = logging.getLogger("routewise.http")
 
@@ -55,6 +56,9 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     application.state.cache = cache
     application.state.budget = budget
     application.state.providers = providers
+    application.state.voice_agent = GeminiVoiceAgentService(
+        settings=settings, budget=budget
+    )
     application.state.token_verifier = FirebaseRs256TokenVerifier(
         project_id=settings.firebase_project_id
     )

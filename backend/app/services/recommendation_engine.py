@@ -111,6 +111,28 @@ def _dietary_and_budget_bonus(
     return bonus, notes
 
 
+def _normalize_preferred_categories(categories: list[str] | None) -> set[str]:
+    """Trim whitespace, drop empty entries, and fall back to DEFAULT_CATEGORIES if empty."""
+    cleaned = {c.strip().lower() for c in (categories or []) if c and c.strip()}
+    return cleaned if cleaned else set(DEFAULT_CATEGORIES)
+
+
+def _matches_allowed_categories(
+    place: CanonicalPlace, allowed_categories: set[str]
+) -> bool:
+    """Return True if a place's primary category or tags match the active interest filter."""
+    if not allowed_categories:
+        return True
+    primary = place.category.strip().lower()
+    if primary in allowed_categories:
+        return True
+    for raw_tag in place.categories:
+        tag = raw_tag.strip().lower()
+        if tag in allowed_categories:
+            return True
+    return False
+
+
 class RecommendationEngine:
     """Scores candidate places deterministically without fabricating missing data."""
 
@@ -130,11 +152,7 @@ class RecommendationEngine:
         category_affinity: dict[str, float] | None = None,
     ) -> list[RecommendationItem]:
         """Score and explain every candidate place for Explore mode."""
-        pref_cats = {
-            c.strip().lower()
-            for c in (preferences.categories or DEFAULT_CATEGORIES)
-            if c.strip()
-        }
+        pref_cats = _normalize_preferred_categories(preferences.categories)
         focus_cat = focus_category.strip().lower() if focus_category else None
         preset_cats = set(
             CONTEXT_PRESET_CATEGORIES.get((context_preset or "").strip().lower(), [])
@@ -147,9 +165,24 @@ class RecommendationEngine:
         affinity_map = category_affinity or {}
         w = self._weights
         max_radius = max(250.0, float(radius_meters))
+        if focus_cat:
+            allowed_cats = {focus_cat}
+        elif purpose_cats:
+            allowed_cats = purpose_cats
+        elif preset_cats:
+            allowed_cats = preset_cats
+        else:
+            allowed_cats = pref_cats
 
         scored: list[RecommendationItem] = []
         for place in candidates:
+            if not _matches_allowed_categories(place, allowed_cats):
+                continue
+            if (
+                place.distance_meters is not None
+                and place.distance_meters > max_radius
+            ):
+                continue
             cat = place.category.strip().lower()
             reasons: list[str] = []
 
@@ -272,11 +305,7 @@ class RecommendationEngine:
         category_affinity: dict[str, float] | None = None,
     ) -> list[RecommendationItem]:
         """Score route-corridor candidates using the same shared deterministic engine."""
-        pref_cats = {
-            c.strip().lower()
-            for c in (preferences.categories or DEFAULT_CATEGORIES)
-            if c.strip()
-        }
+        pref_cats = _normalize_preferred_categories(preferences.categories)
         focus_cat = focus_category.strip().lower() if focus_category else None
         purpose_cats = set(
             TRIP_PURPOSE_CATEGORIES.get((trip_purpose or "").strip().lower(), [])
@@ -288,9 +317,17 @@ class RecommendationEngine:
         corridor_map = corridor_distances or {}
         w = self._weights
         max_detour = max(1.0, float(max_detour_minutes))
+        if focus_cat:
+            allowed_cats = {focus_cat}
+        elif purpose_cats:
+            allowed_cats = purpose_cats
+        else:
+            allowed_cats = pref_cats
 
         scored: list[RecommendationItem] = []
         for place in candidates:
+            if not _matches_allowed_categories(place, allowed_cats):
+                continue
             cat = place.category.strip().lower()
             reasons: list[str] = []
 

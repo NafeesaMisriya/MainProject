@@ -132,160 +132,225 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
         (voiceState.inputStatus == VoiceInputStatus.permissionDenied &&
             !voiceState.micPermanentlyDenied);
 
+    final isActiveGlow =
+        voiceState.inputStatus == VoiceInputStatus.listening ||
+        voiceState.inputStatus == VoiceInputStatus.speechDetected ||
+        voiceState.inputStatus == VoiceInputStatus.speaking;
+
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
-          16,
           12,
-          16,
-          16 + MediaQuery.of(context).viewInsets.bottom,
+          8,
+          12,
+          12 + MediaQuery.of(context).viewInsets.bottom,
         ),
-        child: SingleChildScrollView(
-          child: Column(
-            key: const Key('voice_assistant_sheet'),
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+        child: Material(
+          color: theme.colorScheme.surface.withValues(alpha: 0.96),
+          elevation: 8,
+          shadowColor: isActiveGlow
+              ? theme.colorScheme.primary.withValues(alpha: 0.35)
+              : Colors.black38,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(
+              color: isActiveGlow
+                  ? theme.colorScheme.primary.withValues(alpha: 0.65)
+                  : theme.colorScheme.outlineVariant,
+              width: isActiveGlow ? 1.5 : 1.0,
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            child: SingleChildScrollView(
+              child: Column(
+                key: const Key('voice_assistant_sheet'),
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _buildStatusLeading(voiceState, theme),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _statusLabel(voiceState),
-                      key: const Key('voice_status_label'),
-                      style: theme.textTheme.titleMedium,
-                    ),
-                  ),
-                  if (voiceState.isSpeaking)
-                    FilledButton.tonalIcon(
-                      key: const Key('sheet_stop_speaking_button'),
-                      onPressed: voiceNotifier.stopSpeaking,
-                      icon: const Icon(Icons.volume_off, size: 16),
-                      label: const Text('Stop speaking'),
-                    )
-                  else
-                    FilterChip(
-                      key: const Key('voice_hands_free_chip'),
-                      label: const Text('Hands-free'),
-                      visualDensity: VisualDensity.compact,
-                      selected: voiceState.continuousHandsFree,
-                      onSelected: voiceNotifier.setHandsFree,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              if (voiceState.liveTranscript.isNotEmpty)
-                Container(
-                  key: const Key('voice_transcript_box'),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    'You: ${voiceState.liveTranscript}',
-                    key: const Key('voice_transcript_text'),
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                ),
-              if (voiceState.lastAssistantReply.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Container(
-                  key: const Key('voice_reply_box'),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    voiceState.lastAssistantReply,
-                    key: const Key('voice_reply_text'),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onPrimaryContainer,
-                    ),
-                  ),
-                ),
-              ],
-              if (voiceState.errorMessage != null || showRetry) ...[
-                const SizedBox(height: 8),
-                if (voiceState.errorMessage != null)
-                  Text(
-                    voiceState.errorMessage!,
-                    key: const Key('voice_error_text'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (showRetry)
-                      FilledButton.tonalIcon(
-                        key: const Key('voice_retry_button'),
-                        onPressed: voiceNotifier.retryListening,
-                        icon: const Icon(Icons.refresh, size: 16),
-                        label: const Text('Retry'),
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.outlineVariant,
+                        borderRadius: BorderRadius.circular(2),
                       ),
-                    if (voiceState.micPermanentlyDenied)
-                      OutlinedButton.icon(
-                        key: const Key('voice_open_settings_button'),
-                        onPressed: voiceNotifier.openAppSettings,
-                        icon: const Icon(Icons.settings_outlined, size: 16),
-                        label: const Text('Open App Settings'),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isActiveGlow
+                              ? theme.colorScheme.primaryContainer
+                              : theme.colorScheme.surfaceContainerHighest,
+                        ),
+                        alignment: Alignment.center,
+                        child: _buildStatusLeading(voiceState, theme),
                       ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _statusLabel(voiceState),
+                          key: const Key('voice_status_label'),
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (voiceState.isSpeaking)
+                        FilledButton.tonalIcon(
+                          key: const Key('sheet_stop_speaking_button'),
+                          onPressed: voiceNotifier.stopSpeaking,
+                          icon: const Icon(Icons.volume_off, size: 16),
+                          label: const Text('Stop speaking'),
+                        )
+                      else
+                        FilterChip(
+                          key: const Key('voice_hands_free_chip'),
+                          label: const Text('Hands-free'),
+                          visualDensity: VisualDensity.compact,
+                          selected: voiceState.continuousHandsFree,
+                          onSelected: voiceNotifier.setHandsFree,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (voiceState.liveTranscript.isNotEmpty)
+                    Container(
+                      key: const Key('voice_transcript_box'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        'You: ${voiceState.liveTranscript}',
+                        key: const Key('voice_transcript_text'),
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  if (voiceState.lastAssistantReply.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      key: const Key('voice_reply_box'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        voiceState.lastAssistantReply,
+                        key: const Key('voice_reply_text'),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
                   ],
-                ),
-              ],
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  FilledButton.icon(
-                    key: const Key('voice_ptt_button'),
-                    onPressed: voiceNotifier.toggleListening,
-                    icon: Icon(voiceState.isMicActive ? Icons.stop : Icons.mic),
-                    label: Text(voiceState.isMicActive ? 'Stop' : 'Speak'),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      key: const Key('voice_text_input'),
-                      controller: _textController,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _submitTyped(),
-                      decoration: InputDecoration(
-                        hintText: 'Or type a command...',
-                        isDense: true,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        suffixIcon: IconButton(
-                          key: const Key('voice_send_button'),
-                          tooltip: 'Send command',
-                          icon: const Icon(Icons.send, size: 18),
-                          onPressed: _submitTyped,
+                  if (voiceState.errorMessage != null || showRetry) ...[
+                    const SizedBox(height: 6),
+                    if (voiceState.errorMessage != null)
+                      Text(
+                        voiceState.errorMessage!,
+                        key: const Key('voice_error_text'),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.error,
                         ),
                       ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (showRetry)
+                          FilledButton.tonalIcon(
+                            key: const Key('voice_retry_button'),
+                            onPressed: voiceNotifier.retryListening,
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: const Text('Retry'),
+                          ),
+                        if (voiceState.micPermanentlyDenied)
+                          OutlinedButton.icon(
+                            key: const Key('voice_open_settings_button'),
+                            onPressed: voiceNotifier.openAppSettings,
+                            icon: const Icon(Icons.settings_outlined, size: 16),
+                            label: const Text('Open App Settings'),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      FilledButton.icon(
+                        key: const Key('voice_ptt_button'),
+                        onPressed: voiceNotifier.toggleListening,
+                        icon: Icon(
+                          voiceState.isMicActive ? Icons.stop : Icons.mic,
+                        ),
+                        label: Text(voiceState.isMicActive ? 'Stop' : 'Speak'),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          key: const Key('voice_text_input'),
+                          controller: _textController,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _submitTyped(),
+                          decoration: InputDecoration(
+                            hintText: 'Ask RouteWise anything...',
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            suffixIcon: IconButton(
+                              key: const Key('voice_send_button'),
+                              tooltip: 'Send command',
+                              icon: const Icon(Icons.send, size: 18),
+                              onPressed: _submitTyped,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final prompt in _quickPrompts)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ActionChip(
+                              label: Text(prompt),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () =>
+                                  voiceNotifier.submitUtterance(prompt),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final prompt in _quickPrompts)
-                    ActionChip(
-                      label: Text(prompt),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => voiceNotifier.submitUtterance(prompt),
-                    ),
-                ],
-              ),
-            ],
+            ),
           ),
         ),
       ),

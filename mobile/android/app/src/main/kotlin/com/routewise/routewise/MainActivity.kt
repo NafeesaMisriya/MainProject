@@ -13,6 +13,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -192,6 +193,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
         )
+        selectPreferredLocalVoice()
+        tts?.setSpeechRate(1.06f)
 
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
@@ -228,6 +231,34 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         pendingSpeechText = null
         if (!queued.isNullOrBlank()) {
             speakNow(queued)
+        }
+    }
+
+    private fun selectPreferredLocalVoice() {
+        val engine = tts ?: return
+        val voices = try {
+            engine.voices
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val targetLocale = Locale.getDefault()
+        val matchingLocal = voices.filter { v ->
+            !v.isNetworkConnectionRequired &&
+                v.locale.language.equals(targetLocale.language, ignoreCase = true)
+        }
+        val preferred = matchingLocal
+            .filter { it.quality >= Voice.QUALITY_HIGH }
+            .maxByOrNull { it.quality }
+            ?: matchingLocal.maxByOrNull { it.quality }
+            ?: voices
+                .filter { !it.isNetworkConnectionRequired && it.locale.language.equals("en", ignoreCase = true) }
+                .maxByOrNull { it.quality }
+        if (preferred != null) {
+            try {
+                engine.voice = preferred
+            } catch (_: Exception) {
+                // Keep default locale voice if OEM engine rejects explicit voice selection.
+            }
         }
     }
 

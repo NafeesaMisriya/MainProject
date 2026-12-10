@@ -41,6 +41,11 @@ services:
         sync: false
       - key: ORS_API_KEY
         sync: false
+      # Optional card-free Google AI Studio Gemini Free Tier for conversational voice
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
 
       # Production safety gates (must stay false in production)
       - key: ENABLE_OVERPASS_DEV_FALLBACK

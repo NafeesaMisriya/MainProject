@@ -37,6 +37,7 @@ class ExploreBottomPanel extends StatefulWidget {
     required this.exploreState,
     this.isDestinationMode = false,
     this.initiallyCollapsed = false,
+    this.preferenceSummary,
     required this.onRefresh,
     required this.onSelectPlace,
     required this.onOpenDetails,
@@ -52,6 +53,7 @@ class ExploreBottomPanel extends StatefulWidget {
   final ExploreState exploreState;
   final bool isDestinationMode;
   final bool initiallyCollapsed;
+  final String? preferenceSummary;
   final VoidCallback onRefresh;
   final void Function(RecommendationItem item) onSelectPlace;
   final void Function(RecommendationItem item) onOpenDetails;
@@ -121,6 +123,21 @@ class _ExploreBottomPanelState extends State<ExploreBottomPanel> {
                             : 'Explore nearby'),
                   style: theme.textTheme.titleSmall,
                 ),
+                if (!exploreState.hasFocus &&
+                    widget.preferenceSummary != null &&
+                    widget.preferenceSummary!.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      widget.preferenceSummary!,
+                      key: const Key('explore_preference_summary'),
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ],
                 if (_collapsed && visible.isNotEmpty) ...[
                   const SizedBox(width: 6),
                   Text(

@@ -10,6 +10,7 @@ import 'package:routewise/core/location/location_models.dart';
 import 'package:routewise/data/models/journey_models.dart';
 import 'package:routewise/data/models/recommendation.dart';
 import 'package:routewise/data/models/route_models.dart';
+import 'package:routewise/data/models/user_preferences.dart';
 import 'package:routewise/features/debug_panel/debug_panel_sheet.dart';
 import 'package:routewise/features/destination/presentation/destination_search_bar.dart';
 import 'package:routewise/features/destination/providers/destination_provider.dart';
@@ -81,11 +82,14 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
       ref.read(journeyProvider.notifier).selectAlternativeRoute(tappedRoute);
       ref.read(voiceProvider.notifier).resetTurnAnnouncements();
     } else {
-      ref.read(voiceProvider.notifier).announceJourneyEvent(
-        eventId: 'preview-alt-${tappedRoute.routeId}-${DateTime.now().millisecondsSinceEpoch}',
-        message:
-            'Selected ${tappedRoute.label} route, ${tappedRoute.formattedDistance}, ${tappedRoute.formattedDuration}.',
-      );
+      ref
+          .read(voiceProvider.notifier)
+          .announceJourneyEvent(
+            eventId:
+                'preview-alt-${tappedRoute.routeId}-${DateTime.now().millisecondsSinceEpoch}',
+            message:
+                'Selected ${tappedRoute.label} route, ${tappedRoute.formattedDistance}, ${tappedRoute.formattedDuration}.',
+          );
     }
   }
 
@@ -256,7 +260,18 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
           ? destState.selectedPlaceId
           : exploreState.selectedPlaceId;
 
-      for (final item in visibleItems) {
+      // During active navigation, keep the map uncluttered by showing the top 5
+      // upcoming recommendations (plus the currently selected place, if any).
+      final mapPinItems = journeyState.isActive && visibleItems.length > 5
+          ? <RecommendationItem>[
+              ...visibleItems.take(5),
+              ...visibleItems
+                  .skip(5)
+                  .where((item) => item.place.placeId == selectedPlaceId),
+            ]
+          : visibleItems;
+
+      for (final item in mapPinItems) {
         final isSelected = selectedPlaceId == item.place.placeId;
         await controller.addCircle(
           CircleOptions(
@@ -350,6 +365,15 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
   /// Adds an intermediate stop to Route Preview ONLY without starting active navigation.
   Future<void> _addIntermediateStopFromPreview(CanonicalPlace place) async {
     await ref.read(destinationProvider.notifier).addPlannedStop(place);
+  }
+
+  String _formatPreferenceSummary(UserPreferences prefs) {
+    final radiusMeters = prefs.preferredRadiusMeters;
+    final radiusLabel = radiusMeters >= 1000
+        ? '${(radiusMeters / 1000.0).toStringAsFixed(radiusMeters % 1000 == 0 ? 0 : 1)} km'
+        : '$radiusMeters m';
+    final count = prefs.categories.length;
+    return '· $count interests · $radiusLabel';
   }
 
   void _openMapLayersSheet() {
@@ -838,6 +862,8 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                                 showModalBottomSheet<void>(
                                   context: context,
                                   isScrollControlled: true,
+                                  backgroundColor: Colors.transparent,
+                                  barrierColor: Colors.black26,
                                   builder: (_) => const VoiceAssistantSheet(),
                                 );
                               },
@@ -906,6 +932,9 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                               )
                             : exploreState,
                         isDestinationMode: destState.isActive,
+                        preferenceSummary: _formatPreferenceSummary(
+                          ref.watch(preferencesProvider).preferences,
+                        ),
                         onRefresh: destState.isActive
                             ? destNotifier.refreshManual
                             : exploreNotifier.refreshManual,

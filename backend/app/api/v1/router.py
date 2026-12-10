@@ -12,6 +12,7 @@ from app.api.v1 import (
     preferences,
     recommendations,
     routes,
+    voice,
 )
 
 api_router = APIRouter(prefix="/api/v1")
@@ -24,4 +25,5 @@ api_router.include_router(places.router)
 api_router.include_router(feedback.router)
 api_router.include_router(geocoding.router)
 api_router.include_router(journeys.router)
+api_router.include_router(voice.router)
 
