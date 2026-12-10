@@ -121,6 +121,52 @@ def test_voice_converse_gemini_structured_action_and_header_auth() -> None:
     assert req.headers.get("x-goog-api-key") == "test-gemini-secret-key"
     assert "key=" not in str(req.url)
     assert "gemini-2.5-flash:generateContent" in str(req.url)
+    sent_json = json.loads(req.content.decode("utf-8"))
+    assert sent_json["generationConfig"]["maxOutputTokens"] == 512
+    assert sent_json["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+@pytest.mark.asyncio
+async def test_voice_agent_skips_thought_parts_when_parsing_gemini_json() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "internal reasoning"},
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "action": "find_category",
+                                            "reply": "Searching for fuel stations ahead.",
+                                            "category": "fuel",
+                                            "uses_deictic_reference": False,
+                                        }
+                                    )
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    from app.schemas.voice import VoiceConverseRequest
+
+    settings = _make_settings(gemini_api_key="test-key", gemini_model="gemini-2.5-flash")
+    svc = GeminiVoiceAgentService(
+        settings=settings,
+        budget=RequestBudgetGuard(settings),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    res = await svc.converse(VoiceConverseRequest(utterance="I need petrol soon"))
+    assert res.fallback_used is False
+    assert res.provider_used == "gemini"
+    assert res.action == "find_category"
+    assert res.category == "fuel"
 
 
 @pytest.mark.asyncio

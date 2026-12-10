@@ -583,159 +583,179 @@ void main() {
     );
   });
 
-  test(
-    'Phase 3 & 4 Unified Voice Scope & Honest Place Details: temporary filter cleared by "Show all recommendations", real metadata spoken without fabrication',
-    () async {
-      SharedPreferences.setMockInitialValues(<String, Object>{});
-      final fakeEngine = FakeVoiceEngineService();
-      final fakeLocation = FakeLocationService(
-        currentFix: UserLocation(
-          latitude: 10.06,
-          longitude: 76.62,
-          accuracyMeters: 10.0,
-          timestamp: DateTime.now(),
+  test('Phase 3 & 4 Unified Voice Scope & Honest Place Details: temporary filter cleared by "Show all recommendations", real metadata spoken without fabrication', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final fakeEngine = FakeVoiceEngineService();
+    final fakeLocation = FakeLocationService(
+      currentFix: UserLocation(
+        latitude: 10.06,
+        longitude: 76.62,
+        accuracyMeters: 10.0,
+        timestamp: DateTime.now(),
+      ),
+    );
+
+    final fakeExploreRepo = FakeRecommendationRepository(({
+      required double latitude,
+      required double longitude,
+      String? focusCategory,
+      String? tripPurpose,
+      bool isMore = false,
+    }) async {
+      const allItems = [
+        RecommendationItem(
+          place: CanonicalPlace(
+            placeId: 'cafe-rich',
+            provider: 'geoapify',
+            name: 'Malabar Roast Cafe',
+            category: 'cafe',
+            latitude: 10.061,
+            longitude: 76.621,
+            distanceMeters: 450,
+            rating: 4.4,
+            reviewCount: 120,
+            priceLevel: 1,
+            openingHoursText: '07:00-21:00',
+            highlights: ['Wi-Fi available', 'Outdoor seating'],
+            cuisineSpecialities: ['South Indian', 'Filter Coffee'],
+            dietaryTags: ['vegetarian'],
+            popularDishes: [],
+            attribution: 'Geoapify',
+          ),
+          score: 0.95,
+          reasons: ['Matches your cafe preference'],
+          distanceFromCurrentGpsM: 450,
         ),
-      );
-
-      final fakeExploreRepo = FakeRecommendationRepository(({
-        required double latitude,
-        required double longitude,
-        String? focusCategory,
-        String? tripPurpose,
-        bool isMore = false,
-      }) async {
-        const allItems = [
-          RecommendationItem(
-            place: CanonicalPlace(
-              placeId: 'cafe-rich',
-              provider: 'geoapify',
-              name: 'Malabar Roast Cafe',
-              category: 'cafe',
-              latitude: 10.061,
-              longitude: 76.621,
-              distanceMeters: 450,
-              rating: 4.4,
-              reviewCount: 120,
-              priceLevel: 1,
-              openingHoursText: '07:00-21:00',
-              highlights: ['Wi-Fi available', 'Outdoor seating'],
-              cuisineSpecialities: ['South Indian', 'Filter Coffee'],
-              dietaryTags: ['vegetarian'],
-              popularDishes: [],
-              attribution: 'Geoapify',
-            ),
-            score: 0.95,
-            reasons: ['Matches your cafe preference'],
-            distanceFromCurrentGpsM: 450,
+        RecommendationItem(
+          place: CanonicalPlace(
+            placeId: 'fuel-1',
+            provider: 'geoapify',
+            name: 'Highway Fuel Station',
+            category: 'fuel',
+            latitude: 10.062,
+            longitude: 76.625,
+            distanceMeters: 620,
+            attribution: 'Geoapify',
           ),
-          RecommendationItem(
-            place: CanonicalPlace(
-              placeId: 'fuel-1',
-              provider: 'geoapify',
-              name: 'Highway Fuel Station',
-              category: 'fuel',
-              latitude: 10.062,
-              longitude: 76.625,
-              distanceMeters: 620,
-              attribution: 'Geoapify',
-            ),
-            score: 0.85,
-            reasons: ['Matches your fuel preference'],
-            distanceFromCurrentGpsM: 620,
+          score: 0.85,
+          reasons: ['Matches your fuel preference'],
+          distanceFromCurrentGpsM: 620,
+        ),
+      ];
+      final filtered = focusCategory == null
+          ? allItems
+          : allItems.where((i) => i.place.category == focusCategory).toList();
+      return RecommendationFeed(
+        mode: 'explore',
+        generatedAt: DateTime.now().toUtc(),
+        recommendations: filtered,
+        limitedMode: false,
+        providerUsed: 'geoapify',
+        attribution: 'Geoapify',
+      );
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        locationServiceProvider.overrideWithValue(fakeLocation),
+        recommendationRepositoryProvider.overrideWithValue(fakeExploreRepo),
+        destinationRepositoryProvider.overrideWithValue(
+          FakeDestinationRepository(),
+        ),
+        journeyRepositoryProvider.overrideWithValue(FakeJourneyRepository()),
+        navigationHandoffServiceProvider.overrideWithValue(
+          FakeNavigationHandoffService(),
+        ),
+        voiceProvider.overrideWith(
+          (ref) => VoiceNotifier(
+            ref,
+            fakeEngine,
+            autoResumeDelay: const Duration(milliseconds: 10),
           ),
-        ];
-        final filtered = focusCategory == null
-            ? allItems
-            : allItems
-                  .where((i) => i.place.category == focusCategory)
-                  .toList();
-        return RecommendationFeed(
-          mode: 'explore',
-          generatedAt: DateTime.now().toUtc(),
-          recommendations: filtered,
-          limitedMode: false,
-          providerUsed: 'geoapify',
-          attribution: 'Geoapify',
-        );
-      });
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
 
-      final container = ProviderContainer(
-        overrides: [
-          locationServiceProvider.overrideWithValue(fakeLocation),
-          recommendationRepositoryProvider.overrideWithValue(fakeExploreRepo),
-          destinationRepositoryProvider.overrideWithValue(
-            FakeDestinationRepository(),
-          ),
-          journeyRepositoryProvider.overrideWithValue(FakeJourneyRepository()),
-          navigationHandoffServiceProvider.overrideWithValue(
-            FakeNavigationHandoffService(),
-          ),
-          voiceProvider.overrideWith(
-            (ref) => VoiceNotifier(
-              ref,
-              fakeEngine,
-              autoResumeDelay: const Duration(milliseconds: 10),
-            ),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
+    await container.read(locationProvider.notifier).initialize();
+    final loc = container.read(locationProvider).location!;
+    await container
+        .read(exploreProvider.notifier)
+        .onLocationUpdate(loc, UserPreferences.defaults());
+    final voice = container.read(voiceProvider.notifier);
 
-      await container.read(locationProvider.notifier).initialize();
-      final loc = container.read(locationProvider).location!;
-      await container
-          .read(exploreProvider.notifier)
-          .onLocationUpdate(loc, UserPreferences.defaults());
-      final voice = container.read(voiceProvider.notifier);
+    // 1. Specific voice request temporarily narrows scope to cafes
+    await voice.submitUtterance('Find cafes');
+    expect(
+      container.read(exploreProvider).scope,
+      RecommendationScope.temporaryCategoryFilter,
+    );
+    expect(container.read(exploreProvider).visibleItems, hasLength(1));
 
-      // 1. Specific voice request temporarily narrows scope to cafes
-      await voice.submitUtterance('Find cafes');
-      expect(
-        container.read(exploreProvider).scope,
-        RecommendationScope.temporaryCategoryFilter,
-      );
-      expect(container.read(exploreProvider).visibleItems, hasLength(1));
+    // 2. "Show all recommendations" clears temporary filter & restores ALL saved-interest categories!
+    await voice.submitUtterance('Show all recommendations');
+    expect(
+      container.read(exploreProvider).scope,
+      RecommendationScope.defaultAllInterests,
+    );
+    expect(container.read(exploreProvider).visibleItems, hasLength(2));
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Malabar Roast Cafe'),
+    );
 
-      // 2. "Show all recommendations" clears temporary filter & restores ALL saved-interest categories!
-      await voice.submitUtterance('Show all recommendations');
-      expect(
-        container.read(exploreProvider).scope,
-        RecommendationScope.defaultAllInterests,
-      );
-      expect(container.read(exploreProvider).visibleItems, hasLength(2));
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('Malabar Roast Cafe'),
-      );
+    // 3. Follow-up questions use real metadata & never fabricate missing dishes/ratings
+    await voice.submitUtterance('What is the rating?');
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('4.4 out of 5 based on 120 reviews'),
+    );
 
-      // 3. Follow-up questions use real metadata & never fabricate missing dishes/ratings
-      await voice.submitUtterance('What is the rating?');
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('4.4 out of 5 based on 120 reviews'),
-      );
+    await voice.submitUtterance('What is the budget?');
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('budget-friendly'),
+    );
 
-      await voice.submitUtterance('What is the budget?');
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('budget-friendly'),
-      );
+    await voice.submitUtterance('What are its highlights?');
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Wi-Fi available'),
+    );
 
-      await voice.submitUtterance('What are its highlights?');
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('Wi-Fi available'),
-      );
+    await voice.submitUtterance('What are the popular dishes?');
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Popular dishes are not listed'),
+    );
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Filter Coffee'),
+    );
 
-      await voice.submitUtterance('What are the popular dishes?');
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('Popular dishes are not listed'),
-      );
-      expect(
-        container.read(voiceProvider).lastAssistantReply,
-        contains('Filter Coffee'),
-      );
-    },
-  );
+    // 4. Proactive announcement preempts ambient-noise background hands-free mic (empty transcript)
+    await voice.startDefaultHandsFreeSession();
+    fakeEngine.onSttSpeechDetected
+        ?.call(); // ambient noise with empty transcript
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.speechDetected,
+    );
+    voice.resetRecommendationCooldown();
+    final spokeDuringAmbient = await voice.announceEligibleRecommendation(
+      container.read(exploreProvider).visibleItems,
+    );
+    expect(spokeDuringAmbient, isTrue);
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Malabar Roast Cafe'),
+    );
+
+    // 5. Natural everyday synonyms & 0.42 confidence succeed (while 0.3 stays rejected)
+    await voice.submitUtterance('I am starving', confidence: 0.42);
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      isNot(contains('not confident')),
+    );
+  });
 }

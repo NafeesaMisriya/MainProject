@@ -47,14 +47,14 @@ class Settings(BaseSettings):
     gemini_daily_limit: int = 400
     gemini_per_minute_limit: int = 10
 
-    guest_daily_explore_limit: int = 10
-    guest_daily_route_limit: int = 4
-    guest_daily_search_limit: int = 8
-    guest_daily_voice_limit: int = 25
-    user_daily_explore_limit: int = 30
-    user_daily_route_limit: int = 12
-    user_daily_search_limit: int = 25
-    user_daily_voice_limit: int = 60
+    guest_daily_explore_limit: int = 60
+    guest_daily_route_limit: int = 40
+    guest_daily_search_limit: int = 50
+    guest_daily_voice_limit: int = 80
+    user_daily_explore_limit: int = 180
+    user_daily_route_limit: int = 120
+    user_daily_search_limit: int = 150
+    user_daily_voice_limit: int = 200
 
     cache_ttl_seconds: int = 1800
     cache_max_entries: int = 1000

@@ -416,7 +416,9 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                         "transcript" to transcript,
                         "isFinal" to true
                     )
-                    if (rawScore != null && rawScore.isFinite() && rawScore in 0.0f..1.0f) {
+                    // Android OEM engines (e.g. ColorOS) often return 0.0f when confidence
+                    // scoring is unsupported even for valid transcripts; treat only > 0.0f as real.
+                    if (rawScore != null && rawScore.isFinite() && rawScore > 0.0f && rawScore <= 1.0f) {
                         payload["confidence"] = rawScore.toDouble()
                     }
                     voiceChannel?.invokeMethod("onSttResult", payload)
@@ -443,6 +445,9 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                 )
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2500L)
             }
             recognizer.startListening(intent)
             result.success(mapOf("started" to true, "permanentlyDenied" to false))

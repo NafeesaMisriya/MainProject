@@ -189,6 +189,16 @@ class GeminiVoiceAgentService:
 
         model = self._settings.gemini_model.strip() or "gemini-2.5-flash"
         url = f"{_GEMINI_BASE_URL}/{model}:generateContent"
+        generation_config: dict[str, Any] = {
+            "temperature": 0.2,
+            "maxOutputTokens": 512,
+            "responseMimeType": "application/json",
+            "responseSchema": _GEMINI_RESPONSE_SCHEMA,
+        }
+        # Disable internal thinking tokens on Gemini 2.5 models so structured JSON
+        # stays fast (<1s) and is never truncated by thinking output tokens.
+        if model.startswith("gemini-2.5"):
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
         request_body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": _SYSTEM_INSTRUCTION}]},
             "contents": [
@@ -197,12 +207,7 @@ class GeminiVoiceAgentService:
                     "parts": [{"text": self._build_user_prompt(payload)}],
                 }
             ],
-            "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 256,
-                "responseMimeType": "application/json",
-                "responseSchema": _GEMINI_RESPONSE_SCHEMA,
-            },
+            "generationConfig": generation_config,
         }
         headers = {
             "Content-Type": "application/json",
@@ -242,7 +247,15 @@ class GeminiVoiceAgentService:
             parts = candidates[0].get("content", {}).get("parts") or []
             if not parts:
                 return self._fallback()
-            text = (parts[0].get("text") or "").strip()
+            # Prefer non-thought text parts in case a thinking model includes thought blocks.
+            text_parts = [
+                str(p.get("text") or "").strip()
+                for p in parts
+                if isinstance(p, dict)
+                and p.get("thought") is not True
+                and str(p.get("text") or "").strip()
+            ]
+            text = text_parts[-1] if text_parts else (parts[0].get("text") or "").strip()
             if not text:
                 return self._fallback()
             parsed = json.loads(text)

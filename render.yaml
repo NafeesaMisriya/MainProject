@@ -63,19 +63,23 @@ services:
       - key: ORS_PER_MINUTE_LIMIT
         value: "30"
 
-      # Per-user daily quotas (signed-in users get higher limits than guests)
+      # Per-user daily quotas (signed-in users get higher limits than guests; global provider caps remain authoritative)
       - key: GUEST_DAILY_EXPLORE_LIMIT
-        value: "10"
+        value: "60"
       - key: GUEST_DAILY_ROUTE_LIMIT
-        value: "4"
+        value: "40"
       - key: GUEST_DAILY_SEARCH_LIMIT
-        value: "8"
+        value: "50"
+      - key: GUEST_DAILY_VOICE_LIMIT
+        value: "80"
       - key: USER_DAILY_EXPLORE_LIMIT
-        value: "30"
+        value: "180"
       - key: USER_DAILY_ROUTE_LIMIT
-        value: "12"
+        value: "120"
       - key: USER_DAILY_SEARCH_LIMIT
-        value: "25"
+        value: "150"
+      - key: USER_DAILY_VOICE_LIMIT
+        value: "200"
 
       # Cache & CORS
       - key: CACHE_TTL_SECONDS

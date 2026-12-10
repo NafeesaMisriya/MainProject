@@ -86,39 +86,54 @@ class VoiceIntentParser {
     'cafes': 'cafe',
     'coffee': 'cafe',
     'tea': 'cafe',
+    'chai': 'cafe',
     'bakery': 'cafe',
+    'snack': 'cafe',
+    'snacks': 'cafe',
     'restaurant': 'restaurant',
     'restaurants': 'restaurant',
     'food': 'restaurant',
     'eat': 'restaurant',
+    'hungry': 'restaurant',
+    'starving': 'restaurant',
     'dining': 'restaurant',
     'lunch': 'restaurant',
     'dinner': 'restaurant',
     'breakfast': 'restaurant',
     'fuel': 'fuel',
     'petrol': 'fuel',
+    'petrol pump': 'fuel',
     'gas': 'fuel',
+    'gas station': 'fuel',
     'diesel': 'fuel',
     'ev charging': 'fuel',
+    'charging': 'fuel',
     'viewpoint': 'tourist_attraction',
     'viewpoints': 'tourist_attraction',
     'scenic': 'tourist_attraction',
     'attraction': 'tourist_attraction',
     'attractions': 'tourist_attraction',
+    'sightseeing': 'tourist_attraction',
+    'places to visit': 'tourist_attraction',
+    'tourist': 'tourist_attraction',
     'waterfall': 'tourist_attraction',
     'park': 'park',
     'parks': 'park',
     'pharmacy': 'pharmacy',
     'medicine': 'pharmacy',
     'medical': 'pharmacy',
+    'chemist': 'pharmacy',
     'hospital': 'hospital',
     'clinic': 'hospital',
+    'doctor': 'hospital',
     'atm': 'atm',
     'bank': 'atm',
+    'cash': 'atm',
     'hotel': 'hotel',
     'hotels': 'hotel',
     'stay': 'hotel',
     'lodging': 'hotel',
+    'room': 'hotel',
     'parking': 'parking',
     'restroom': 'restroom',
     'toilet': 'restroom',
@@ -256,6 +271,12 @@ class VoiceIntentParser {
         normalized.contains('whats nearby') ||
         normalized.contains('what s nearby') ||
         normalized.contains('what do you recommend') ||
+        normalized.contains('any recommendations') ||
+        normalized.contains('any suggestions') ||
+        normalized.contains('suggest some places') ||
+        normalized.contains('places around here') ||
+        normalized.contains('places on my way') ||
+        normalized.contains('places along the way') ||
         normalized.contains('anything interesting ahead') ||
         normalized.contains('tell me about nearby places') ||
         normalized.contains('what else is nearby')) {
@@ -264,7 +285,8 @@ class VoiceIntentParser {
         rawTranscript: cleaned,
       );
     }
-    if (normalized.contains('details about this place')) {
+    if (normalized == 'tell me more' ||
+        normalized.contains('details about this place')) {
       return ParsedVoiceIntent(
         type: VoiceIntentType.askPlaceDetails,
         rawTranscript: cleaned,
@@ -273,8 +295,7 @@ class VoiceIntentParser {
         detailTopic: 'general',
       );
     }
-    if (normalized == 'tell me more' ||
-        normalized.contains('tell me about') ||
+    if (normalized.contains('tell me about') ||
         normalized.contains('about this place')) {
       return ParsedVoiceIntent(
         type: VoiceIntentType.whyPlace,

@@ -248,11 +248,22 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
       clearTripPurpose: true,
       clearError: true,
     );
-    // Run corridor recommendations and route alternatives in parallel for faster preview.
-    await Future.wait<void>([
-      _fetchRouteFeed(destination, currentLocation, preferences),
-      fetchAlternatives(),
-    ]);
+    // Fetch route alternatives first so corridor recommendations reuse the exact
+    // previewed route geometry without burning a second routing quota call.
+    await fetchAlternatives();
+    if (!mounted || state.activeDestination?.placeId != destination.placeId) {
+      return;
+    }
+    final previewRoute = state.routePlan;
+    await _fetchRouteFeed(
+      destination,
+      currentLocation,
+      preferences,
+      routeGeometry: previewRoute != null && previewRoute.hasUsableGeometry
+          ? previewRoute.validGeometryPoints
+          : null,
+      routeId: previewRoute?.routeId,
+    );
   }
 
   Future<void> fetchAlternatives({RouteOptionsModel? options}) async {

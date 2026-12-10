@@ -209,16 +209,16 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         if (isTimeout) {
           _consecutiveTimeouts += 1;
           // In foreground hands-free driving mode (sheet closed), perform controlled
-          // backoff restarts (up to 2) before transitioning cleanly to paused.
+          // backoff restarts (up to 5) before transitioning cleanly to paused.
           if (state.handsFreeSessionActive &&
               !state.isSessionOpen &&
-              _consecutiveTimeouts <= 2) {
+              _consecutiveTimeouts <= 5) {
             state = state.copyWith(
               isListening: false,
               inputStatus: VoiceInputStatus.paused,
               clearError: true,
             );
-            _scheduleAutoResume(delay: autoResumeDelay * 3);
+            _scheduleAutoResume(delay: autoResumeDelay * 4);
             return;
           }
           final shouldPause = _consecutiveTimeouts >= 2;
@@ -453,7 +453,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     final canYieldIdleHandsFree =
         state.handsFreeSessionActive &&
         !state.isSessionOpen &&
-        state.inputStatus == VoiceInputStatus.listening;
+        state.liveTranscript.trim().isEmpty;
     if (state.isSpeaking || (state.isMicActive && !canYieldIdleHandsFree)) {
       return false;
     }
@@ -574,6 +574,11 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   void resetTurnAnnouncements() {
     _spokenTurnBuckets.clear();
     _lastTurnAnnouncementAt = null;
+  }
+
+  /// Clears the proactive recommendation cooldown when entering a new destination/route.
+  void resetRecommendationCooldown() {
+    _lastAutoAnnouncementAt = null;
   }
 
   /// Starts the default foreground hands-free voice session on app launch
@@ -761,6 +766,8 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     bool clearPending = true,
     bool allowAutoResume = true,
   }) async {
+    // Cancel any pending auto-resume timer so it cannot start STT and cut off this TTS reply.
+    _autoResumeTimer?.cancel();
     state = state.copyWith(
       lastAssistantReply: message,
       lastMentionedPlaceId: mentionedPlaceId,
@@ -886,7 +893,7 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         clearError: true,
       );
 
-      if (confidence != null && confidence < 0.5) {
+      if (confidence != null && confidence < 0.35) {
         await _reply(
           'I was not confident about what I heard. Could you please repeat that?',
         );

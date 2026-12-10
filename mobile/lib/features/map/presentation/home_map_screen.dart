@@ -136,11 +136,13 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        ref.read(locationProvider.notifier).initialize(promptIfDenied: true);
-        ref.read(voiceProvider.notifier).startDefaultHandsFreeSession();
-      }
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      // Sequence Location permission before Microphone permission so Android never
+      // cancels the second OS dialog when both are requested on the same frame.
+      await ref.read(locationProvider.notifier).initialize(promptIfDenied: true);
+      if (!mounted) return;
+      await ref.read(voiceProvider.notifier).startDefaultHandsFreeSession();
     });
   }
 
@@ -553,6 +555,11 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
 
     // Keep MapLibre route polyline, destination pin, and route markers synced.
     ref.listen<DestinationState>(destinationProvider, (previous, next) {
+      if (previous?.activeDestination?.placeId !=
+              next.activeDestination?.placeId &&
+          next.activeDestination != null) {
+        voiceNotifier.resetRecommendationCooldown();
+      }
       if (previous?.routePlan != next.routePlan ||
           previous?.alternatives != next.alternatives ||
           previous?.activeDestination != next.activeDestination ||
