@@ -65,6 +65,10 @@ class DestinationState {
   bool get isActive => activeDestination != null;
   bool get hasFocus => focusCategory != null || tripPurpose != null;
 
+  RecommendationScope get scope => hasFocus
+      ? RecommendationScope.temporaryCategoryFilter
+      : RecommendationScope.defaultAllInterests;
+
   DestinationState copyWith({
     GeocodeCandidate? activeDestination,
     bool clearDestination = false,

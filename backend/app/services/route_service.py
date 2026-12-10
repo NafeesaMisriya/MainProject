@@ -2,7 +2,7 @@
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.core.budget import RequestBudgetGuard
 from app.core.cache import TTLCache
@@ -225,6 +225,7 @@ class CorridorDiscoveryResult:
     corridor_distances: dict[str, float]  # place_id -> min straight-line m to route
     provider_used: str
     attribution: str
+    along_route_distances: dict[str, float] = field(default_factory=dict)
     limited_mode: bool = False
     limited_reason: str | None = None
 
@@ -515,16 +516,20 @@ class RouteDiscoveryService:
         limited_reason: str | None = None
 
         for idx, pt in enumerate(sample_points):
+            # At live GPS origin (idx == 0), use full preferred_radius_m and limit=30
+            # (matching Explore mode) so starting-area places are never missed!
+            sample_radius = preferred_radius_m if idx == 0 else discovery_radius_m
+            sample_limit = 30 if idx == 0 else 20
             disc = await self._discovery.discover_nearby(
                 center=pt,
-                radius_meters=discovery_radius_m,
+                radius_meters=sample_radius,
                 categories=categories,
                 user_key=user_key,
                 user_tier=user_tier,
                 debug_override=debug_override,
                 # Charge at most 1 user explore slot for the entire corridor request
                 consume_user_quota=(idx == 0),
-                limit=15,
+                limit=sample_limit,
             )
             places_provider_used = disc.provider_used
             places_attribution = disc.attribution
@@ -536,6 +541,7 @@ class RouteDiscoveryService:
 
         deduped = deduplicate_places(all_places)
         corridor_distances: dict[str, float] = {}
+        along_route_distances: dict[str, float] = {}
         filtered: list[CanonicalPlace] = []
         max_gps_distance_m = float(preferred_radius_m)
 
@@ -550,11 +556,17 @@ class RouteDiscoveryService:
             dist_from_origin = round(haversine_meters(origin, p.location), 1)
             if dist_from_origin > max_gps_distance_m:
                 continue
+            place_chainage_m, _, _ = project_point_onto_polyline(
+                p.location, full_polyline
+            )
             dist_to_route = round(
                 min_distance_to_polyline_meters(p.location, lookahead_polyline), 1
             )
             if dist_to_route <= lateral_corridor_m:
                 corridor_distances[p.place_id] = dist_to_route
+                along_route_distances[p.place_id] = max(
+                    0.0, round(place_chainage_m - user_progress_m, 1)
+                )
                 filtered.append(p.model_copy(update={"distance_meters": dist_from_origin}))
 
         # Pre-sort by closeness to corridor to compute true routing detour only for top K
@@ -582,6 +594,7 @@ class RouteDiscoveryService:
             places=filtered,
             detours=detours,
             corridor_distances=corridor_distances,
+            along_route_distances=along_route_distances,
             provider_used=f"{base_route.provider}+{places_provider_used}",
             attribution=combined_attribution,
             limited_mode=limited_mode,

@@ -101,7 +101,13 @@ def _dietary_tokens(diet: str) -> list[str]:
 
 
 def _matches_dietary_tags(place: CanonicalPlace, dietary: list[str]) -> bool:
-    searchable = " ".join([place.name.lower(), *(c.lower() for c in place.categories)])
+    searchable = " ".join(
+        [
+            place.name.lower(),
+            *(c.lower() for c in place.categories),
+            *(d.lower() for d in place.dietary_tags),
+        ]
+    )
     for diet in dietary:
         if any(tok in searchable for tok in _dietary_tokens(diet)):
             return True
@@ -390,6 +396,7 @@ class RecommendationEngine:
                     score=clamped_score,
                     reasons=reasons[:3],
                     score_breakdown=breakdown,
+                    distance_from_current_gps_m=place.distance_meters,
                 )
             )
 
@@ -402,6 +409,7 @@ class RecommendationEngine:
         max_detour_minutes: int,
         detours: dict[str, tuple[float, float]] | None = None,
         corridor_distances: dict[str, float] | None = None,
+        along_route_distances: dict[str, float] | None = None,
         focus_category: str | None = None,
         trip_purpose: str | None = None,
         local_hour: int | None = None,
@@ -419,6 +427,7 @@ class RecommendationEngine:
         affinity_map = category_affinity or {}
         detour_map = detours or {}
         corridor_map = corridor_distances or {}
+        along_route_map = along_route_distances or {}
         w = self._weights
         max_detour = max(1.0, float(max_detour_minutes))
         if focus_cat:
@@ -529,8 +538,11 @@ class RecommendationEngine:
                     score=clamped_score,
                     reasons=reasons[:3],
                     score_breakdown=breakdown,
+                    distance_from_current_gps_m=place.distance_meters,
+                    distance_along_route_m=along_route_map.get(place.place_id),
                     detour_minutes=detour_min,
                     detour_distance_meters=detour_m,
+                    detour_distance_m=detour_m,
                 )
             )
 

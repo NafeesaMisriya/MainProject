@@ -17,15 +17,23 @@ class CanonicalPlace {
     this.distanceMeters,
     this.rating,
     this.reviewCount,
+    this.priceLevel,
     this.openingHoursText,
     this.openNow,
     this.phone,
     this.website,
     this.photoUrl,
+    this.highlights = const [],
+    this.cuisineSpecialities = const [],
+    this.dietaryTags = const [],
+    this.popularDishes = const [],
   });
 
   factory CanonicalPlace.fromJson(Map<String, dynamic> json) {
     final loc = json['location'] as Map<String, dynamic>? ?? const {};
+    List<String> strList(Object? raw) => raw is List
+        ? raw.whereType<String>().where((s) => s.trim().isNotEmpty).toList()
+        : const <String>[];
     return CanonicalPlace(
       placeId: (json['place_id'] as String?) ?? '',
       provider: (json['provider'] as String?) ?? 'unknown',
@@ -37,11 +45,16 @@ class CanonicalPlace {
       distanceMeters: (json['distance_meters'] as num?)?.toDouble(),
       rating: (json['rating'] as num?)?.toDouble(),
       reviewCount: (json['review_count'] as num?)?.toInt(),
+      priceLevel: (json['price_level'] as num?)?.toInt(),
       openingHoursText: json['opening_hours_text'] as String?,
       openNow: json['open_now'] as bool?,
       phone: json['phone'] as String?,
       website: json['website'] as String?,
       photoUrl: json['photo_url'] as String?,
+      highlights: strList(json['highlights']),
+      cuisineSpecialities: strList(json['cuisine_specialities']),
+      dietaryTags: strList(json['dietary_tags']),
+      popularDishes: strList(json['popular_dishes']),
       attribution: (json['attribution'] as String?) ?? '',
     );
   }
@@ -56,12 +69,25 @@ class CanonicalPlace {
   final double? distanceMeters;
   final double? rating;
   final int? reviewCount;
+  final int? priceLevel;
   final String? openingHoursText;
   final bool? openNow;
   final String? phone;
   final String? website;
   final String? photoUrl;
+  final List<String> highlights;
+  final List<String> cuisineSpecialities;
+  final List<String> dietaryTags;
+  final List<String> popularDishes;
   final String attribution;
+
+  String? get budgetLabel {
+    final level = priceLevel;
+    if (level == null) return null;
+    if (level <= 1) return 'Budget-friendly';
+    if (level == 2) return 'Moderate budget';
+    return 'Premium';
+  }
 
   String get formattedDistance {
     final d = distanceMeters;
@@ -99,11 +125,16 @@ class CanonicalPlace {
     'distance_meters': distanceMeters,
     'rating': rating,
     'review_count': reviewCount,
+    'price_level': priceLevel,
     'opening_hours_text': openingHoursText,
     'open_now': openNow,
     'phone': phone,
     'website': website,
     'photo_url': photoUrl,
+    'highlights': highlights,
+    'cuisine_specialities': cuisineSpecialities,
+    'dietary_tags': dietaryTags,
+    'popular_dishes': popularDishes,
     'attribution': attribution,
   };
 }
@@ -142,6 +173,8 @@ class RecommendationItem {
     required this.score,
     required this.reasons,
     this.scoreBreakdown = const [],
+    this.distanceFromCurrentGpsM,
+    this.distanceAlongRouteM,
     this.detourMinutes,
     this.detourDistanceMeters,
   });
@@ -158,17 +191,24 @@ class RecommendationItem {
               .map(ScoreComponent.fromJson)
               .toList()
         : <ScoreComponent>[];
+    final place = CanonicalPlace.fromJson(
+      json['place'] as Map<String, dynamic>? ?? const {},
+    );
+    final detourM =
+        (json['detour_distance_m'] as num?)?.toDouble() ??
+        (json['detour_distance_meters'] as num?)?.toDouble();
 
     return RecommendationItem(
-      place: CanonicalPlace.fromJson(
-        json['place'] as Map<String, dynamic>? ?? const {},
-      ),
+      place: place,
       score: (json['score'] as num?)?.toDouble() ?? 0.0,
       reasons: reasons,
       scoreBreakdown: breakdown,
+      distanceFromCurrentGpsM:
+          (json['distance_from_current_gps_m'] as num?)?.toDouble() ??
+          place.distanceMeters,
+      distanceAlongRouteM: (json['distance_along_route_m'] as num?)?.toDouble(),
       detourMinutes: (json['detour_minutes'] as num?)?.toDouble(),
-      detourDistanceMeters: (json['detour_distance_meters'] as num?)
-          ?.toDouble(),
+      detourDistanceMeters: detourM,
     );
   }
 
@@ -176,8 +216,13 @@ class RecommendationItem {
   final double score;
   final List<String> reasons;
   final List<ScoreComponent> scoreBreakdown;
+  final double? distanceFromCurrentGpsM;
+  final double? distanceAlongRouteM;
   final double? detourMinutes;
   final double? detourDistanceMeters;
+
+  double? get effectiveGpsDistanceMeters =>
+      distanceFromCurrentGpsM ?? place.distanceMeters;
 
   String? get detourPreviewLabel {
     final min = detourMinutes;
@@ -192,8 +237,11 @@ class RecommendationItem {
     'score': score,
     'reasons': reasons,
     'score_breakdown': scoreBreakdown.map((e) => e.toJson()).toList(),
+    'distance_from_current_gps_m': distanceFromCurrentGpsM,
+    'distance_along_route_m': distanceAlongRouteM,
     'detour_minutes': detourMinutes,
     'detour_distance_meters': detourDistanceMeters,
+    'detour_distance_m': detourDistanceMeters,
   };
 }
 

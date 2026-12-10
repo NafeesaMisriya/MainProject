@@ -279,6 +279,7 @@ async def route_recommendations(
         max_detour_minutes=payload.max_detour_minutes,
         detours=corridor.detours,
         corridor_distances=corridor.corridor_distances,
+        along_route_distances=corridor.along_route_distances,
         focus_category=payload.focus_category,
         trip_purpose=payload.trip_purpose,
         local_hour=payload.local_hour,

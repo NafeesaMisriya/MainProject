@@ -63,8 +63,11 @@ class RecommendationItem(BaseModel):
     score: float = Field(ge=0.0, le=1.0)
     reasons: list[str] = Field(default_factory=list)
     score_breakdown: list[ScoreComponent] = Field(default_factory=list)
+    distance_from_current_gps_m: float | None = None
+    distance_along_route_m: float | None = None
     detour_minutes: float | None = None
     detour_distance_meters: float | None = None
+    detour_distance_m: float | None = None
 
 
 class RecommendationFeedResponse(BaseModel):

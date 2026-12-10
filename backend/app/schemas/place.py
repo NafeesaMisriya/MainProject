@@ -26,6 +26,10 @@ class CanonicalPlace(BaseModel):
     phone: str | None = None
     website: str | None = None
     photo_url: str | None = None
+    highlights: list[str] = Field(default_factory=list)
+    cuisine_specialities: list[str] = Field(default_factory=list)
+    dietary_tags: list[str] = Field(default_factory=list)
+    popular_dishes: list[str] = Field(default_factory=list)
     data_availability: dict[str, Literal["available", "unavailable"]] = Field(
         default_factory=lambda: {
             "rating": "unavailable",

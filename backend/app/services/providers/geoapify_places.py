@@ -163,6 +163,46 @@ class GeoapifyPlacesProvider(PlacesProvider):
         if distance is None and center is not None:
             distance = round(haversine_meters(center, point), 1)
 
+        catering = props.get("catering") or {}
+        facilities = props.get("facilities") or {}
+
+        raw_cuisine = catering.get("cuisine") or raw_ds.get("cuisine") or ""
+        cuisine_specialities = [
+            part.strip().replace("_", " ").title()
+            for part in str(raw_cuisine).replace(",", ";").split(";")
+            if part.strip()
+        ]
+
+        dietary_tags: list[str] = []
+        diet_block = catering.get("diet") or {}
+        for diet_name in ("vegetarian", "vegan", "halal", "jain", "kosher", "gluten_free"):
+            if diet_block.get(diet_name) is True or str(
+                raw_ds.get(f"diet:{diet_name}", "")
+            ).strip().lower() in {"yes", "only"}:
+                dietary_tags.append(diet_name.replace("_", " "))
+
+        highlights: list[str] = []
+        if facilities.get("internet_access") is True or str(
+            raw_ds.get("internet_access", "")
+        ).strip().lower() in {"wlan", "wifi", "yes"}:
+            highlights.append("Wi-Fi available")
+        if facilities.get("outdoor_seating") is True or str(
+            raw_ds.get("outdoor_seating", "")
+        ).strip().lower() == "yes":
+            highlights.append("Outdoor seating")
+        if facilities.get("wheelchair") is True or str(
+            raw_ds.get("wheelchair", "")
+        ).strip().lower() == "yes":
+            highlights.append("Wheelchair accessible")
+        if facilities.get("takeaway") is True or str(
+            raw_ds.get("takeaway", "")
+        ).strip().lower() in {"yes", "only"}:
+            highlights.append("Takeaway available")
+        if facilities.get("air_conditioning") is True or str(
+            raw_ds.get("air_conditioning", "")
+        ).strip().lower() == "yes":
+            highlights.append("Air-conditioned")
+
         return CanonicalPlace(
             place_id=str(place_id),
             provider=self.name,
@@ -180,6 +220,10 @@ class GeoapifyPlacesProvider(PlacesProvider):
             phone=str(phone) if phone else None,
             website=str(website) if website else None,
             photo_url=None,
+            highlights=highlights,
+            cuisine_specialities=cuisine_specialities,
+            dietary_tags=dietary_tags,
+            popular_dishes=[],
             data_availability={
                 "rating": "unavailable",
                 "opening_hours": "available" if opening_hours else "unavailable",

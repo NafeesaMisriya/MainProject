@@ -20,6 +20,7 @@ enum VoiceIntentType {
   recommendGeneral,
   leastDetour,
   askDetourOrDistance,
+  askPlaceDetails,
   endSession,
   resumeListening,
   dismissPlace,
@@ -47,6 +48,7 @@ class ParsedVoiceIntent {
     this.avoidTolls,
     this.avoidHighways,
     this.alternativeIndex,
+    this.detailTopic,
   });
 
   final VoiceIntentType type;
@@ -70,6 +72,9 @@ class ParsedVoiceIntent {
 
   /// 0-based alternative index (e.g. "alternative 2" -> 1).
   final int? alternativeIndex;
+
+  /// Requested detail topic ('highlights' | 'rating' | 'budget' | 'dishes' | 'hours' | 'general').
+  final String? detailTopic;
 }
 
 /// Deterministic, zero-cost intent & entity parser for RouteWise voice commands (Rule 4).
@@ -184,9 +189,92 @@ class VoiceIntentParser {
         usesDeicticReference: true,
       );
     }
-    if (normalized.contains('tell me about') ||
-        normalized == 'tell me more' ||
-        normalized.contains('details about this place') ||
+    if (normalized.contains('what are its highlights') ||
+        normalized.contains('highlights')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.askPlaceDetails,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: ordinal == null ? true : deictic,
+        detailTopic: 'highlights',
+      );
+    }
+    if (normalized.contains('what is the rating') ||
+        normalized.contains('how is it rated') ||
+        normalized.contains('its rating') ||
+        normalized.contains('reviews')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.askPlaceDetails,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: ordinal == null ? true : deictic,
+        detailTopic: 'rating',
+      );
+    }
+    if (normalized.contains('what is the budget') ||
+        normalized.contains('price range') ||
+        normalized.contains('how expensive') ||
+        normalized.contains('price level') ||
+        normalized.contains('is it expensive')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.askPlaceDetails,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: ordinal == null ? true : deictic,
+        detailTopic: 'budget',
+      );
+    }
+    if (normalized.contains('popular dishes') ||
+        normalized.contains('what dishes') ||
+        normalized.contains('specialities') ||
+        normalized.contains('specialties') ||
+        normalized.contains('on the menu') ||
+        normalized == 'menu') {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.askPlaceDetails,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: ordinal == null ? true : deictic,
+        detailTopic: 'dishes',
+      );
+    }
+    if (normalized.contains('is it open') ||
+        normalized.contains('opening hours') ||
+        normalized.contains('open now')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.askPlaceDetails,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: ordinal == null ? true : deictic,
+        detailTopic: 'hours',
+      );
+    }
+    if (normalized.contains('show all recommendations') ||
+        normalized.contains('all recommendations') ||
+        normalized.contains('what places are nearby') ||
+        normalized.contains('what is nearby') ||
+        normalized.contains('whats nearby') ||
+        normalized.contains('what s nearby') ||
+        normalized.contains('what do you recommend') ||
+        normalized.contains('anything interesting ahead') ||
+        normalized.contains('tell me about nearby places') ||
+        normalized.contains('what else is nearby')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.recommendGeneral,
+        rawTranscript: cleaned,
+      );
+    }
+    if (normalized.contains('details about this place')) {
+      return ParsedVoiceIntent(
+        type: VoiceIntentType.askPlaceDetails,
+        rawTranscript: cleaned,
+        ordinalIndex: ordinal,
+        usesDeicticReference: ordinal == null ? true : deictic,
+        detailTopic: 'general',
+      );
+    }
+    if (normalized == 'tell me more' ||
+        normalized.contains('tell me about') ||
         normalized.contains('about this place')) {
       return ParsedVoiceIntent(
         type: VoiceIntentType.whyPlace,

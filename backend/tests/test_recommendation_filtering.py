@@ -272,7 +272,10 @@ async def test_route_discovery_enforces_lateral_corridor_cap_at_2000m() -> None:
 
     returned_ids = [p.place_id for p in res.places]
     assert returned_ids == ["p_ok"]
-    assert all(r == 2000 for r in stub.observed_radii)
+    # Origin (index 0) uses full preferred_radius_meters (4000) for starting-area parity;
+    # subsequent corridor samples cap at 2000 m.
+    assert stub.observed_radii[0] == 4000
+    assert all(r == 2000 for r in stub.observed_radii[1:])
 
 
 def test_slice_lookahead_route_caps_sampling_to_upcoming_segment() -> None:
@@ -456,3 +459,97 @@ async def test_different_user_radii_and_starting_gps_focus_exclude_distant_desti
         corridor_radius_meters=4000,
     )
     assert {p.place_id for p in res_b.places} == {"p_start", "p_mid"}
+
+
+@pytest.mark.asyncio
+async def test_explore_and_destination_parity_and_distinct_distance_fields() -> None:
+    # 16 km east-west route; user's preferred radius is 5000 m
+    route = [
+        GeoPoint(latitude=10.06, longitude=76.600 + (i * 0.015)) for i in range(11)
+    ]
+    live_gps = route[0]
+    destination = route[-1]
+
+    nearby_cafe = _place(
+        "cafe_3km", "Highway Roast Cafe", "cafe", lat=10.060, lng=76.628  # ~3.07 km ahead
+    )
+    distant_dest_cafe = _place(
+        "cafe_15km", "Far Destination Cafe", "cafe", lat=10.060, lng=76.740  # ~15.3 km ahead
+    )
+
+    prefs = UserPreferencesSchema(categories=["cafe"], preferred_radius_meters=5000)
+    service, stub = _make_route_service([nearby_cafe, distant_dest_cafe])
+    corridor = await service.discover_along_route(
+        origin=live_gps,
+        destination=destination,
+        categories=["cafe"],
+        user_key="u-parity",
+        route_geometry=route,
+        route_id="r-parity",
+        exclude_passed=True,
+        corridor_radius_meters=5000,
+    )
+    # Starting-area discovery queried full 5000 m radius so 3 km cafe was retrieved!
+    assert stub.observed_radii[0] == 5000
+    assert [p.place_id for p in corridor.places] == ["cafe_3km"]
+
+    engine = RecommendationEngine()
+    route_items = engine.score_route_candidates(
+        candidates=corridor.places,
+        preferences=prefs,
+        max_detour_minutes=15,
+        corridor_distances=corridor.corridor_distances,
+        along_route_distances=corridor.along_route_distances,
+    )
+    assert len(route_items) == 1
+    item = route_items[0]
+    assert item.distance_from_current_gps_m is not None
+    assert item.distance_from_current_gps_m <= 5000.0
+    assert item.distance_along_route_m is not None
+    assert item.distance_along_route_m >= 0.0
+
+    # Same nearby cafe is also returned in Explore mode with matching GPS distance
+    explore_items = engine.score_explore_candidates(
+        candidates=corridor.places,
+        preferences=prefs,
+        radius_meters=5000,
+    )
+    assert [i.place.place_id for i in explore_items] == ["cafe_3km"]
+    assert explore_items[0].distance_from_current_gps_m == item.distance_from_current_gps_m
+
+
+def test_geoapify_normalizer_extracts_real_metadata_without_fabricating_missing_fields() -> None:
+    from app.services.providers.geoapify_places import GeoapifyPlacesProvider
+
+    provider = GeoapifyPlacesProvider(api_key="dummy")
+    feature = {
+        "geometry": {"coordinates": [76.621, 10.061]},
+        "properties": {
+            "place_id": "geo-1",
+            "name": "Kerala Spice House",
+            "categories": ["catering.restaurant"],
+            "formatted": "NH 85, Kothamangalam",
+            "catering": {
+                "cuisine": "south_indian;kerala",
+                "diet": {"vegetarian": True},
+            },
+            "facilities": {
+                "internet_access": True,
+                "outdoor_seating": True,
+            },
+            "opening_hours": "Mo-Su 07:00-22:00",
+        },
+    }
+    place = provider._normalize_feature(
+        feature, center=GeoPoint(latitude=10.06, longitude=76.62), requested=["restaurant"]
+    )
+    assert place is not None
+    assert place.cuisine_specialities == ["South Indian", "Kerala"]
+    assert place.dietary_tags == ["vegetarian"]
+    assert "Wi-Fi available" in place.highlights
+    assert "Outdoor seating" in place.highlights
+    assert place.opening_hours_text == "Mo-Su 07:00-22:00"
+    # Never fabricates unavailable ratings, prices, or popular dishes
+    assert place.rating is None
+    assert place.price_level is None
+    assert place.popular_dishes == []

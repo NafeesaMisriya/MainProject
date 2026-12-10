@@ -31,6 +31,9 @@ double haversineDistanceMeters(
   return 2 * earthRadiusM * math.asin(math.sqrt(h));
 }
 
+/// Explicit scope distinguishing all saved-interest discovery from a temporary filter.
+enum RecommendationScope { defaultAllInterests, temporaryCategoryFilter }
+
 @immutable
 class ExploreState {
   const ExploreState({
@@ -72,6 +75,10 @@ class ExploreState {
   final int fetchCount;
 
   bool get hasFocus => focusCategory != null || tripPurpose != null;
+
+  RecommendationScope get scope => hasFocus
+      ? RecommendationScope.temporaryCategoryFilter
+      : RecommendationScope.defaultAllInterests;
 
   List<RecommendationItem> get visibleItems => items
       .where((it) => !dismissedPlaceIds.contains(it.place.placeId))

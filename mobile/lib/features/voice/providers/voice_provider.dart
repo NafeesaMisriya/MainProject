@@ -369,8 +369,9 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     );
   }
 
-  /// Builds a rich, honest spoken description including name, category, distance,
-  /// detour distance, additional travel time, and recommendation reason when available.
+  /// Builds a rich, honest spoken description including name, category, GPS distance,
+  /// along-route/detour info, rating, budget, opening status, cuisine/highlights,
+  /// and preference reason — strictly from real metadata (never fabricated).
   String buildRecommendationAnnouncement(
     RecommendationItem item, {
     required bool isDestinationMode,
@@ -383,8 +384,9 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         : 'Recommended nearby';
     final parts = <String>['$prefix: ${place.name}, $cat'];
 
-    if (place.distanceMeters != null && place.distanceMeters! > 0) {
-      parts.add('${place.formattedDistance} away');
+    final gpsDist = item.effectiveGpsDistanceMeters;
+    if (gpsDist != null && gpsDist > 0) {
+      parts.add('${formatDistanceMeters(gpsDist)} from your current location');
     }
     if (item.detourMinutes != null && item.detourMinutes! >= 0) {
       final mins = item.detourMinutes!.round();
@@ -399,6 +401,34 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
       } else {
         parts.add(minText);
       }
+    } else if (item.distanceAlongRouteM != null &&
+        item.distanceAlongRouteM! > 0) {
+      parts.add(
+        '${formatDistanceMeters(item.distanceAlongRouteM!)} ahead on route',
+      );
+    }
+    if (place.rating != null) {
+      final ratingStr = place.reviewCount != null
+          ? 'Rated ${place.rating!.toStringAsFixed(1)} from ${place.reviewCount} reviews'
+          : 'Rated ${place.rating!.toStringAsFixed(1)}';
+      parts.add(ratingStr);
+    }
+    if (place.budgetLabel != null) {
+      parts.add(place.budgetLabel!);
+    }
+    if (place.openNow == true) {
+      parts.add('Open now');
+    } else if (place.openingHoursText != null &&
+        place.openingHoursText!.trim().isNotEmpty) {
+      parts.add('Hours: ${place.openingHoursText!.trim()}');
+    }
+    if (place.cuisineSpecialities.isNotEmpty) {
+      parts.add(
+        'Specialities: ${place.cuisineSpecialities.take(3).join(', ')}',
+      );
+    }
+    if (place.highlights.isNotEmpty) {
+      parts.add('Highlights: ${place.highlights.take(2).join(', ')}');
     }
     if (item.reasons.isNotEmpty) {
       parts.add(item.reasons.first);
@@ -1467,21 +1497,31 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         return;
 
       case VoiceIntentType.recommendGeneral:
+        // Always restore defaultAllInterests scope so a stale temporary category
+        // filter never hides eligible saved-interest recommendations!
         if (destState.isActive) {
-          await destNotifier.refreshManual(
-            activeRouteOverride: journeyState.isActive
-                ? journeyState.routePlan
-                : destState.routePlan,
-          );
+          if (destState.hasFocus) {
+            await destNotifier.clearFocus();
+          } else {
+            await destNotifier.refreshManual(
+              activeRouteOverride: journeyState.isActive
+                  ? journeyState.routePlan
+                  : destState.routePlan,
+            );
+          }
         } else {
-          await exploreNotifier.refreshManual();
+          if (_ref.read(exploreProvider).hasFocus) {
+            await exploreNotifier.clearFocus();
+          } else {
+            await exploreNotifier.refreshManual();
+          }
         }
         final items = _activeVisibleItems();
         if (items.isEmpty) {
           await _reply(
             destState.isActive
-                ? 'I did not find any new stops matching your preferences along the remaining route.'
-                : 'I did not find any nearby places matching your preferences right now.',
+                ? 'I did not find any stops matching your saved interests within your radius along the remaining route.'
+                : 'I did not find any nearby places matching your saved interests within your radius right now.',
           );
         } else {
           final top = items.first;
@@ -1489,11 +1529,82 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
             top,
             isDestinationMode: destState.isActive,
           );
+          final distinctCats = items
+              .map((it) => it.place.category.replaceAll('_', ' '))
+              .toSet()
+              .take(4)
+              .join(', ');
           final extra = items.length > 1
-              ? ' I also found ${items.length - 1} more options.'
+              ? ' Showing ${items.length} recommendations across $distinctCats.'
               : '';
           await _reply('$spoken$extra', mentionedPlaceId: top.place.placeId);
         }
+        return;
+
+      case VoiceIntentType.askPlaceDetails:
+        final items = _activeVisibleItems();
+        final target = _resolveTargetItem(parsed, items);
+        if (target == null) {
+          if (items.isEmpty) {
+            await _reply('No recommendations are available right now.');
+          } else {
+            await _reply(
+              'Which place would you like details about? Say the first or second recommendation.',
+              pendingAction: PendingClarificationAction.whyPlace,
+              clearPending: false,
+            );
+          }
+          return;
+        }
+        final place = target.place;
+        final topic = parsed.detailTopic ?? 'general';
+        String replyText;
+        switch (topic) {
+          case 'rating':
+            replyText = place.rating != null
+                ? (place.reviewCount != null
+                      ? '${place.name} is rated ${place.rating!.toStringAsFixed(1)} out of 5 based on ${place.reviewCount} reviews.'
+                      : '${place.name} is rated ${place.rating!.toStringAsFixed(1)} out of 5.')
+                : 'Rating information is unavailable for ${place.name}.';
+          case 'budget':
+            replyText = place.budgetLabel != null
+                ? '${place.name} is listed as ${place.budgetLabel!.toLowerCase()}.'
+                : 'Budget and price range information is unavailable for ${place.name}.';
+          case 'hours':
+            replyText =
+                (place.openNow != null ||
+                    (place.openingHoursText != null &&
+                        place.openingHoursText!.trim().isNotEmpty))
+                ? '${place.name}: ${place.hoursLabel}.'
+                : 'Opening hours are unavailable for ${place.name}.';
+          case 'dishes':
+            if (place.popularDishes.isNotEmpty) {
+              replyText =
+                  'Popular dishes at ${place.name} include ${place.popularDishes.take(4).join(', ')}.';
+            } else if (place.cuisineSpecialities.isNotEmpty) {
+              replyText =
+                  'Popular dishes are not listed for ${place.name}, but its cuisine specialities are ${place.cuisineSpecialities.take(4).join(', ')}.';
+            } else {
+              replyText =
+                  'Popular dishes and menu details are unavailable for ${place.name}.';
+            }
+          case 'highlights':
+            final allHighlights = <String>[
+              ...place.highlights,
+              ...place.dietaryTags.map((d) => '$d friendly'),
+              ...place.cuisineSpecialities,
+            ];
+            replyText = allHighlights.isNotEmpty
+                ? 'Highlights for ${place.name}: ${allHighlights.take(4).join(', ')}.'
+                : 'Additional highlights are unavailable for ${place.name}.';
+          default:
+            replyText = buildRecommendationAnnouncement(
+              target,
+              isDestinationMode: destState.isActive,
+              askFollowUp: true,
+            );
+        }
+        await _reply(replyText, mentionedPlaceId: place.placeId);
         return;
 
       case VoiceIntentType.leastDetour:
