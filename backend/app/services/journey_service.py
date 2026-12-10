@@ -205,34 +205,63 @@ class JourneyService:
             return last_valid, True, user_decision.reason or "user_quota"
 
         prov_decision = self._budget.check_and_consume_provider_quota(routing.name)
-        if not prov_decision.allowed:
-            return last_valid, True, prov_decision.reason or "provider_budget"
+        primary_reason: str | None = None
+        if prov_decision.allowed:
+            try:
+                plan = await routing.compute_route(
+                    origin=origin,
+                    destination=destination,
+                    intermediates=ordered_remaining or None,
+                )
+                if self._cache is not None:
+                    self._cache.set(cache_key, plan)
+                journey.route_polyline = _serialize_route(plan)
+                return plan, False, None
+            except ProviderConfigError:
+                primary_reason = "provider_not_configured"
+            except ProviderQuotaExceededError:
+                primary_reason = "provider_quota"
+            except ProviderError as exc:
+                logger.warning(
+                    "journey_route_degraded",
+                    extra={
+                        "extra_fields": {
+                            "reason": type(exc).__name__,
+                            "journey_id": journey.id,
+                        }
+                    },
+                )
+                primary_reason = "provider_error"
+        else:
+            primary_reason = prov_decision.reason or "provider_budget"
 
-        try:
-            plan = await routing.compute_route(
-                origin=origin,
-                destination=destination,
-                intermediates=ordered_remaining or None,
-            )
-            if self._cache is not None:
-                self._cache.set(cache_key, plan)
-            journey.route_polyline = _serialize_route(plan)
-            return plan, False, None
-        except ProviderConfigError:
-            return last_valid, True, "provider_not_configured"
-        except ProviderQuotaExceededError:
-            return last_valid, True, "provider_quota"
-        except ProviderError as exc:
-            logger.warning(
-                "journey_route_degraded",
-                extra={
-                    "extra_fields": {
-                        "reason": type(exc).__name__,
-                        "journey_id": journey.id,
-                    }
-                },
-            )
-            return last_valid, True, "provider_error"
+        # Try zero-cost fallback routing provider (e.g. Geoapify) if configured.
+        fallback = self._registry.routing_fallback
+        if fallback is not None:
+            fb_decision = self._budget.check_and_consume_provider_quota(fallback.name)
+            if fb_decision.allowed:
+                try:
+                    fb_plan = await fallback.compute_route(
+                        origin=origin,
+                        destination=destination,
+                        intermediates=ordered_remaining or None,
+                    )
+                    if self._cache is not None:
+                        self._cache.set(cache_key, fb_plan)
+                    journey.route_polyline = _serialize_route(fb_plan)
+                    return fb_plan, False, None
+                except ProviderError as exc:
+                    logger.warning(
+                        "journey_route_fallback_failed",
+                        extra={
+                            "extra_fields": {
+                                "reason": type(exc).__name__,
+                                "journey_id": journey.id,
+                            }
+                        },
+                    )
+
+        return last_valid, True, primary_reason or "provider_error"
 
     async def start_journey(
         self,
@@ -378,6 +407,50 @@ class JourneyService:
             user_tier=user_tier,
             debug_override=debug_override,
         )
+        await session.commit()
+        return JourneyResponse(
+            journey=_to_schema(journey),
+            route=route,
+            limited_mode=limited,
+            limited_reason=reason,
+        )
+
+    async def remove_stop(
+        self,
+        *,
+        session: AsyncSession,
+        journey_id: str,
+        stop_id: str,
+        current_location: GeoPoint | None,
+        owner_user_id: str | None,
+        user_id: str,
+        user_tier: Literal["guest", "user"] = "guest",
+        debug_override: bool = False,
+    ) -> JourneyResponse:
+        """Remove an intermediate stop while preserving original_destination (Rule 5)."""
+        journey = await self._load_journey(
+            session, journey_id, owner_user_id=owner_user_id
+        )
+        target_stop = next((s for s in journey.stops if s.id == stop_id), None)
+        if target_stop is None:
+            raise LookupError("Stop not found in journey.")
+
+        journey.stops.remove(target_stop)
+        await session.delete(target_stop)
+        _recompute_active_target(journey)
+        await session.flush()
+
+        route: RoutePlan | None = _deserialize_route(journey.route_polyline)
+        limited = False
+        reason: str | None = None
+        if current_location is not None:
+            route, limited, reason = await self._compute_journey_route(
+                journey=journey,
+                origin=current_location,
+                user_id=user_id,
+                user_tier=user_tier,
+                debug_override=debug_override,
+            )
         await session.commit()
         return JourneyResponse(
             journey=_to_schema(journey),

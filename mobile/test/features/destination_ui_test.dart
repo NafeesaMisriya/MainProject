@@ -192,11 +192,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('active_destination_bar')), findsOneWidget);
+      expect(find.text('Route preview'), findsOneWidget);
       expect(find.text('To: Munnar Town'), findsOneWidget);
       expect(find.textContaining('74.5 km'), findsOneWidget);
+      expect(find.textContaining('ETA '), findsOneWidget);
+      expect(find.byKey(const Key('start_navigation_button')), findsOneWidget);
       expect(find.text('Along your route'), findsOneWidget);
       expect(find.text('Highway Spice Stop'), findsOneWidget);
       expect(find.text('+4 min · +1.2 km detour'), findsOneWidget);
+      expect(find.textContaining('15.0 km'), findsOneWidget);
 
       // Tap Clear -> confirmation dialog (Rule 5)
       await tester.tap(find.byKey(const Key('clear_destination_button')));
@@ -221,6 +225,17 @@ void main() {
       expect(find.byKey(const Key('active_destination_bar')), findsNothing);
       expect(find.text('Explore nearby'), findsOneWidget);
       expect(find.text('Town Square Tea'), findsOneWidget);
+
+      // Tapping an Explore recommendation card invokes the same standalone Route Preview flow
+      await tester.tap(
+        find.byKey(const Key('recommendation_card_explore-cafe-1')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('active_destination_bar')), findsOneWidget);
+      expect(find.text('To: Town Square Tea'), findsOneWidget);
+      expect(find.text('Route preview'), findsOneWidget);
+      expect(find.textContaining('ETA '), findsOneWidget);
+      expect(find.byKey(const Key('start_navigation_button')), findsOneWidget);
     },
   );
 }

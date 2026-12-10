@@ -3,8 +3,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:routewise/features/voice/providers/voice_provider.dart';
 
-/// Push-to-talk two-way voice sheet with visible transcript, stop-speaking
-/// control, and typed command fallback (Rule 4 — no always-listening).
+/// Two-way voice assistant sheet that automatically starts listening when opened,
+/// displays explicit speech-recognition states, coordinates with TTS, and releases
+/// microphone resources on close (Rule 4 — no always-listening in background).
 class VoiceAssistantSheet extends ConsumerStatefulWidget {
   const VoiceAssistantSheet({super.key});
 
@@ -15,6 +16,7 @@ class VoiceAssistantSheet extends ConsumerStatefulWidget {
 
 class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
   final TextEditingController _textController = TextEditingController();
+  late final VoiceNotifier _voiceNotifier;
 
   static const _quickPrompts = <String>[
     'Find cafes',
@@ -26,7 +28,19 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    _voiceNotifier = ref.read(voiceProvider.notifier);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _voiceNotifier.beginVoiceInputSession();
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    Future.microtask(_voiceNotifier.endVoiceInputSession);
     _textController.dispose();
     super.dispose();
   }
@@ -35,7 +49,65 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
     final text = _textController.text.trim();
     if (text.isEmpty) return;
     _textController.clear();
-    ref.read(voiceProvider.notifier).submitUtterance(text);
+    _voiceNotifier.submitUtterance(text);
+  }
+
+  String _statusLabel(VoiceState voiceState) {
+    switch (voiceState.inputStatus) {
+      case VoiceInputStatus.initializing:
+        return 'Initialising microphone...';
+      case VoiceInputStatus.listening:
+        return 'Listening...';
+      case VoiceInputStatus.speechDetected:
+        return 'Speech detected...';
+      case VoiceInputStatus.processing:
+        return 'Processing...';
+      case VoiceInputStatus.recognized:
+        return 'Recognised text';
+      case VoiceInputStatus.timeout:
+        return 'No speech detected';
+      case VoiceInputStatus.permissionDenied:
+        return 'Microphone permission denied';
+      case VoiceInputStatus.error:
+        return 'Recognition error';
+      case VoiceInputStatus.idle:
+        return 'RouteWise Voice Assistant';
+    }
+  }
+
+  Widget _buildStatusLeading(VoiceState voiceState, ThemeData theme) {
+    switch (voiceState.inputStatus) {
+      case VoiceInputStatus.initializing:
+      case VoiceInputStatus.processing:
+        return SizedBox(
+          width: 20,
+          height: 20,
+          child: CircularProgressIndicator(
+            strokeWidth: 2.2,
+            color: theme.colorScheme.primary,
+          ),
+        );
+      case VoiceInputStatus.listening:
+        return Icon(Icons.mic, color: theme.colorScheme.error);
+      case VoiceInputStatus.speechDetected:
+        return Icon(Icons.graphic_eq, color: theme.colorScheme.error);
+      case VoiceInputStatus.recognized:
+        return Icon(
+          Icons.check_circle_outline,
+          color: theme.colorScheme.primary,
+        );
+      case VoiceInputStatus.timeout:
+        return Icon(
+          Icons.timer_off_outlined,
+          color: theme.colorScheme.tertiary,
+        );
+      case VoiceInputStatus.permissionDenied:
+        return Icon(Icons.mic_off, color: theme.colorScheme.error);
+      case VoiceInputStatus.error:
+        return Icon(Icons.error_outline, color: theme.colorScheme.error);
+      case VoiceInputStatus.idle:
+        return Icon(Icons.mic_none, color: theme.colorScheme.primary);
+    }
   }
 
   @override
@@ -43,6 +115,11 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
     final theme = Theme.of(context);
     final voiceState = ref.watch(voiceProvider);
     final voiceNotifier = ref.read(voiceProvider.notifier);
+    final showRetry =
+        voiceState.inputStatus == VoiceInputStatus.timeout ||
+        voiceState.inputStatus == VoiceInputStatus.error ||
+        (voiceState.inputStatus == VoiceInputStatus.permissionDenied &&
+            !voiceState.micPermanentlyDenied);
 
     return SafeArea(
       child: Padding(
@@ -60,18 +137,12 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
             children: [
               Row(
                 children: [
-                  Icon(
-                    voiceState.isListening ? Icons.mic : Icons.mic_none,
-                    color: voiceState.isListening
-                        ? theme.colorScheme.error
-                        : theme.colorScheme.primary,
-                  ),
+                  _buildStatusLeading(voiceState, theme),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      voiceState.isListening
-                          ? 'Listening (push-to-talk)...'
-                          : 'RouteWise Voice Assistant',
+                      _statusLabel(voiceState),
+                      key: const Key('voice_status_label'),
                       style: theme.textTheme.titleMedium,
                     ),
                   ),
@@ -117,26 +188,37 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
                   ),
                 ),
               ],
-              if (voiceState.errorMessage != null) ...[
+              if (voiceState.errorMessage != null || showRetry) ...[
                 const SizedBox(height: 8),
-                Text(
-                  voiceState.errorMessage!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.error,
-                  ),
-                ),
-                if (voiceState.micPermanentlyDenied) ...[
-                  const SizedBox(height: 6),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: OutlinedButton.icon(
-                      key: const Key('voice_open_settings_button'),
-                      onPressed: voiceNotifier.openAppSettings,
-                      icon: const Icon(Icons.settings_outlined, size: 16),
-                      label: const Text('Open App Settings'),
+                if (voiceState.errorMessage != null)
+                  Text(
+                    voiceState.errorMessage!,
+                    key: const Key('voice_error_text'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
                     ),
                   ),
-                ],
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (showRetry)
+                      FilledButton.tonalIcon(
+                        key: const Key('voice_retry_button'),
+                        onPressed: voiceNotifier.retryListening,
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: const Text('Retry'),
+                      ),
+                    if (voiceState.micPermanentlyDenied)
+                      OutlinedButton.icon(
+                        key: const Key('voice_open_settings_button'),
+                        onPressed: voiceNotifier.openAppSettings,
+                        icon: const Icon(Icons.settings_outlined, size: 16),
+                        label: const Text('Open App Settings'),
+                      ),
+                  ],
+                ),
               ],
               const SizedBox(height: 12),
               Row(
@@ -144,8 +226,8 @@ class _VoiceAssistantSheetState extends ConsumerState<VoiceAssistantSheet> {
                   FilledButton.icon(
                     key: const Key('voice_ptt_button'),
                     onPressed: voiceNotifier.toggleListening,
-                    icon: Icon(voiceState.isListening ? Icons.stop : Icons.mic),
-                    label: Text(voiceState.isListening ? 'Stop mic' : 'Speak'),
+                    icon: Icon(voiceState.isMicActive ? Icons.stop : Icons.mic),
+                    label: Text(voiceState.isMicActive ? 'Stop' : 'Speak'),
                   ),
                   const SizedBox(width: 8),
                   Expanded(

@@ -6,8 +6,9 @@ typedef SttResultCallback = void Function(
   bool isFinal, {
   double? confidence,
 });
-typedef SttErrorCallback = void Function(String message);
+typedef SttErrorCallback = void Function(String message, {bool isTimeout});
 typedef SttStoppedCallback = void Function();
+typedef SttLifecycleCallback = void Function();
 typedef TtsStateCallback = void Function(bool speaking);
 
 typedef StartListeningResult = ({
@@ -30,6 +31,9 @@ abstract class VoiceEngineService {
     SttResultCallback? onSttResult,
     SttErrorCallback? onSttError,
     SttStoppedCallback? onSttStopped,
+    SttLifecycleCallback? onSttReady,
+    SttLifecycleCallback? onSttSpeechDetected,
+    SttLifecycleCallback? onSttProcessing,
     TtsStateCallback? onTtsStateChanged,
   });
 
@@ -51,6 +55,9 @@ class AndroidVoiceEngineService implements VoiceEngineService {
   SttResultCallback? _onSttResult;
   SttErrorCallback? _onSttError;
   SttStoppedCallback? _onSttStopped;
+  SttLifecycleCallback? _onSttReady;
+  SttLifecycleCallback? _onSttSpeechDetected;
+  SttLifecycleCallback? _onSttProcessing;
   TtsStateCallback? _onTtsStateChanged;
 
   @override
@@ -58,16 +65,28 @@ class AndroidVoiceEngineService implements VoiceEngineService {
     SttResultCallback? onSttResult,
     SttErrorCallback? onSttError,
     SttStoppedCallback? onSttStopped,
+    SttLifecycleCallback? onSttReady,
+    SttLifecycleCallback? onSttSpeechDetected,
+    SttLifecycleCallback? onSttProcessing,
     TtsStateCallback? onTtsStateChanged,
   }) {
     _onSttResult = onSttResult;
     _onSttError = onSttError;
     _onSttStopped = onSttStopped;
+    _onSttReady = onSttReady;
+    _onSttSpeechDetected = onSttSpeechDetected;
+    _onSttProcessing = onSttProcessing;
     _onTtsStateChanged = onTtsStateChanged;
   }
 
   Future<dynamic> _handleNativeCall(MethodCall call) async {
     switch (call.method) {
+      case 'onSttReady':
+        _onSttReady?.call();
+      case 'onSttSpeechDetected':
+        _onSttSpeechDetected?.call();
+      case 'onSttProcessing':
+        _onSttProcessing?.call();
       case 'onSttResult':
         final args = call.arguments as Map<dynamic, dynamic>? ?? const {};
         final transcript = (args['transcript'] as String?) ?? '';
@@ -78,7 +97,8 @@ class AndroidVoiceEngineService implements VoiceEngineService {
         final args = call.arguments as Map<dynamic, dynamic>? ?? const {};
         final msg =
             (args['message'] as String?) ?? 'Speech recognition failed.';
-        _onSttError?.call(msg);
+        final isTimeout = (args['isTimeout'] as bool?) ?? false;
+        _onSttError?.call(msg, isTimeout: isTimeout);
       case 'onSttStopped':
         _onSttStopped?.call();
       case 'onTtsStarted':

@@ -68,7 +68,49 @@ class GeocodeCandidate {
   final String attribution;
 }
 
-/// Advisory turn/maneuver step from routing provider.
+/// User-configurable zero-cost routing preferences and road avoidances.
+@immutable
+class RouteOptionsModel {
+  const RouteOptionsModel({
+    this.preference = 'fastest',
+    this.avoidTolls = false,
+    this.avoidHighways = false,
+    this.avoidFerries = false,
+    this.includeAlternatives = true,
+  });
+
+  final String preference; // 'fastest' | 'shortest' | 'easiest'
+  final bool avoidTolls;
+  final bool avoidHighways;
+  final bool avoidFerries;
+  final bool includeAlternatives;
+
+  RouteOptionsModel copyWith({
+    String? preference,
+    bool? avoidTolls,
+    bool? avoidHighways,
+    bool? avoidFerries,
+    bool? includeAlternatives,
+  }) {
+    return RouteOptionsModel(
+      preference: preference ?? this.preference,
+      avoidTolls: avoidTolls ?? this.avoidTolls,
+      avoidHighways: avoidHighways ?? this.avoidHighways,
+      avoidFerries: avoidFerries ?? this.avoidFerries,
+      includeAlternatives: includeAlternatives ?? this.includeAlternatives,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'preference': preference,
+    'avoid_tolls': avoidTolls,
+    'avoid_highways': avoidHighways,
+    'avoid_ferries': avoidFerries,
+    'include_alternatives': includeAlternatives,
+  };
+}
+
+/// Advisory turn/maneuver step from routing provider with geometry indices.
 @immutable
 class RouteStep {
   const RouteStep({
@@ -76,6 +118,9 @@ class RouteStep {
     required this.distanceMeters,
     required this.durationSeconds,
     this.maneuverType,
+    this.roadName,
+    this.startPointIndex,
+    this.endPointIndex,
   });
 
   factory RouteStep.fromJson(Map<String, dynamic> json) {
@@ -84,6 +129,9 @@ class RouteStep {
       distanceMeters: (json['distance_meters'] as num?)?.toDouble() ?? 0.0,
       durationSeconds: (json['duration_seconds'] as num?)?.toDouble() ?? 0.0,
       maneuverType: json['maneuver_type'] as String?,
+      roadName: json['road_name'] as String?,
+      startPointIndex: (json['start_point_index'] as num?)?.toInt(),
+      endPointIndex: (json['end_point_index'] as num?)?.toInt(),
     );
   }
 
@@ -91,18 +139,28 @@ class RouteStep {
   final double distanceMeters;
   final double durationSeconds;
   final String? maneuverType;
+  final String? roadName;
+  final int? startPointIndex;
+  final int? endPointIndex;
 }
 
-/// Normalized route geometry and summary returned by `/api/v1/recommendations/route`.
+/// Normalized route geometry, turn-by-turn steps, and honest metadata.
 @immutable
 class RoutePlan {
   const RoutePlan({
+    this.routeId = 'route-0',
+    this.label = 'Fastest',
     required this.provider,
     required this.geometryPoints,
     required this.distanceMeters,
     required this.durationSeconds,
     required this.steps,
     required this.attribution,
+    this.hasTolls,
+    this.hasHighways,
+    this.maneuverCount = 0,
+    this.complexityScore,
+    this.trafficDataSource = 'static_estimate',
     this.isAdvisory = true,
   });
 
@@ -123,21 +181,36 @@ class RoutePlan {
         : <RouteStep>[];
 
     return RoutePlan(
+      routeId: (json['route_id'] as String?) ?? 'route-0',
+      label: (json['label'] as String?) ?? 'Fastest',
       provider: (json['provider'] as String?) ?? 'unknown',
       geometryPoints: points,
       distanceMeters: (json['distance_meters'] as num?)?.toDouble() ?? 0.0,
       durationSeconds: (json['duration_seconds'] as num?)?.toDouble() ?? 0.0,
       steps: steps,
+      hasTolls: json['has_tolls'] as bool?,
+      hasHighways: json['has_highways'] as bool?,
+      maneuverCount: (json['maneuver_count'] as num?)?.toInt() ?? steps.length,
+      complexityScore: (json['complexity_score'] as num?)?.toDouble(),
+      trafficDataSource:
+          (json['traffic_data_source'] as String?) ?? 'static_estimate',
       attribution: (json['attribution'] as String?) ?? '',
       isAdvisory: (json['is_advisory'] as bool?) ?? true,
     );
   }
 
+  final String routeId;
+  final String label;
   final String provider;
   final List<RoutePoint> geometryPoints;
   final double distanceMeters;
   final double durationSeconds;
   final List<RouteStep> steps;
+  final bool? hasTolls;
+  final bool? hasHighways;
+  final int maneuverCount;
+  final double? complexityScore;
+  final String trafficDataSource;
   final String attribution;
   final bool isAdvisory;
 
@@ -150,6 +223,66 @@ class RoutePlan {
   String get formattedDistance => formatDistanceMeters(distanceMeters);
 
   String get formattedDuration => formatDurationSeconds(durationSeconds);
+
+  String get trafficSourceLabel {
+    switch (trafficDataSource) {
+      case 'live':
+        return 'Live traffic';
+      case 'approximated':
+        return 'Approx. traffic';
+      case 'static_estimate':
+        return 'Static estimate';
+      default:
+        return 'Traffic unavailable';
+    }
+  }
+
+  String get tollLabel {
+    if (hasTolls == true) return 'Tolls';
+    if (hasTolls == false) return 'No tolls';
+    return 'Tolls unknown';
+  }
+}
+
+/// Response model for `/api/v1/routes/alternatives`.
+@immutable
+class RouteAlternativesResult {
+  const RouteAlternativesResult({
+    this.selectedRoute,
+    this.alternatives = const [],
+    this.limitedMode = false,
+    this.limitedReason,
+    this.providerUsed = '',
+    this.attribution = '',
+  });
+
+  factory RouteAlternativesResult.fromJson(Map<String, dynamic> json) {
+    final rawAlts = json['alternatives'];
+    final alts = rawAlts is List
+        ? rawAlts
+              .whereType<Map<String, dynamic>>()
+              .map(RoutePlan.fromJson)
+              .toList()
+        : <RoutePlan>[];
+    final rawSelected = json['selected_route'];
+    return RouteAlternativesResult(
+      selectedRoute: rawSelected is Map<String, dynamic>
+          ? RoutePlan.fromJson(rawSelected)
+          : (alts.isNotEmpty ? alts.first : null),
+      alternatives: alts,
+      limitedMode: (json['limited_mode'] as bool?) ?? false,
+      limitedReason: json['limited_reason'] as String?,
+      providerUsed: (json['provider_used'] as String?) ?? '',
+      attribution: (json['attribution'] as String?) ?? '',
+    );
+  }
+
+  final RoutePlan? selectedRoute;
+  final List<RoutePlan> alternatives;
+  final bool limitedMode;
+  final String? limitedReason;
+  final String providerUsed;
+  final String attribution;
 }
 
 String formatDistanceMeters(double meters) {

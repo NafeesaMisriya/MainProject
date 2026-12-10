@@ -99,6 +99,45 @@ class DestinationRepository {
       );
     }
   }
+
+  Future<RouteAlternativesResult> fetchRouteAlternatives({
+    required double originLat,
+    required double originLng,
+    required GeocodeCandidate destination,
+    RouteOptionsModel options = const RouteOptionsModel(),
+  }) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/v1/routes/alternatives',
+        data: <String, dynamic>{
+          'origin': <String, double>{
+            'latitude': originLat,
+            'longitude': originLng,
+          },
+          'destination': <String, double>{
+            'latitude': destination.location.latitude,
+            'longitude': destination.location.longitude,
+          },
+          'options': options.toJson(),
+        },
+      );
+      final data = response.data;
+      if (data == null) {
+        return const RouteAlternativesResult(
+          limitedMode: true,
+          limitedReason: 'empty_response',
+        );
+      }
+      return RouteAlternativesResult.fromJson(data);
+    } on DioException catch (error) {
+      throw mapDioException(error);
+    } catch (_) {
+      throw const BackendException(
+        userMessage: 'Unable to load route alternatives.',
+        code: 'parse_error',
+      );
+    }
+  }
 }
 
 final destinationRepositoryProvider = Provider<DestinationRepository>((ref) {

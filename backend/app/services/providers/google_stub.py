@@ -2,7 +2,7 @@
 
 from app.schemas.common import GeoPoint
 from app.schemas.place import CanonicalPlace, GeocodeCandidate
-from app.schemas.route import RoutePlan
+from app.schemas.route import RouteOptions, RoutePlan
 from app.services.providers.base import (
     GeocodingProvider,
     PlacesProvider,
@@ -49,6 +49,7 @@ class GoogleRoutesStub(RoutingProvider):
         destination: GeoPoint,
         intermediates: list[GeoPoint] | None = None,
         profile: str = "driving-car",
+        options: RouteOptions | None = None,
     ) -> RoutePlan:
         raise ProviderDisabledError(_DISABLED_MSG)
 

@@ -17,6 +17,9 @@ class DestinationState {
   const DestinationState({
     this.activeDestination,
     this.routePlan,
+    this.alternatives = const [],
+    this.routeOptions = const RouteOptionsModel(),
+    this.isLoadingAlternatives = false,
     this.items = const [],
     this.isLoading = false,
     this.isRefreshing = false,
@@ -37,6 +40,9 @@ class DestinationState {
 
   final GeocodeCandidate? activeDestination;
   final RoutePlan? routePlan;
+  final List<RoutePlan> alternatives;
+  final RouteOptionsModel routeOptions;
+  final bool isLoadingAlternatives;
   final List<RecommendationItem> items;
   final bool isLoading;
   final bool isRefreshing;
@@ -62,6 +68,9 @@ class DestinationState {
     bool clearDestination = false,
     RoutePlan? routePlan,
     bool clearRoutePlan = false,
+    List<RoutePlan>? alternatives,
+    RouteOptionsModel? routeOptions,
+    bool? isLoadingAlternatives,
     List<RecommendationItem>? items,
     bool? isLoading,
     bool? isRefreshing,
@@ -90,6 +99,10 @@ class DestinationState {
           ? null
           : (activeDestination ?? this.activeDestination),
       routePlan: clearRoutePlan ? null : (routePlan ?? this.routePlan),
+      alternatives: alternatives ?? this.alternatives,
+      routeOptions: routeOptions ?? this.routeOptions,
+      isLoadingAlternatives:
+          isLoadingAlternatives ?? this.isLoadingAlternatives,
       items: items ?? this.items,
       isLoading: isLoading ?? this.isLoading,
       isRefreshing: isRefreshing ?? this.isRefreshing,
@@ -221,6 +234,42 @@ class DestinationNotifier extends StateNotifier<DestinationState> {
       clearError: true,
     );
     await _fetchRouteFeed(destination, currentLocation, preferences);
+    await fetchAlternatives();
+  }
+
+  Future<void> fetchAlternatives({RouteOptionsModel? options}) async {
+    final dest = state.activeDestination;
+    final loc = _latestLocation;
+    if (dest == null || loc == null) return;
+    final effectiveOpts = options ?? state.routeOptions;
+    state = state.copyWith(
+      routeOptions: effectiveOpts,
+      isLoadingAlternatives: true,
+    );
+    try {
+      final res = await _repository.fetchRouteAlternatives(
+        originLat: loc.latitude,
+        originLng: loc.longitude,
+        destination: dest,
+        options: effectiveOpts,
+      );
+      if (!mounted) return;
+      final nextRoute = res.selectedRoute ?? state.routePlan;
+      state = state.copyWith(
+        routePlan: nextRoute,
+        alternatives: res.alternatives.isNotEmpty
+            ? res.alternatives
+            : (nextRoute != null ? [nextRoute] : state.alternatives),
+        isLoadingAlternatives: false,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      state = state.copyWith(isLoadingAlternatives: false);
+    }
+  }
+
+  void selectAlternative(RoutePlan route) {
+    state = state.copyWith(routePlan: route);
   }
 
   /// Explicit clear returns cleanly to Explore Mode.

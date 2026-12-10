@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -33,10 +35,16 @@ class FakeVoiceEngineService implements VoiceEngineService {
   SttResultCallback? onSttResult;
   SttErrorCallback? onSttError;
   SttStoppedCallback? onSttStopped;
+  SttLifecycleCallback? onSttReady;
+  SttLifecycleCallback? onSttSpeechDetected;
+  SttLifecycleCallback? onSttProcessing;
   TtsStateCallback? onTtsStateChanged;
 
   StartListeningResult nextStartResult;
+  Completer<StartListeningResult>? pendingStartCompleter;
   final List<String> spokenTexts = [];
+  int startListeningCalls = 0;
+  int stopListeningCalls = 0;
   int stopSpeakingCalls = 0;
   int openAppSettingsCalls = 0;
 
@@ -45,21 +53,35 @@ class FakeVoiceEngineService implements VoiceEngineService {
     SttResultCallback? onSttResult,
     SttErrorCallback? onSttError,
     SttStoppedCallback? onSttStopped,
+    SttLifecycleCallback? onSttReady,
+    SttLifecycleCallback? onSttSpeechDetected,
+    SttLifecycleCallback? onSttProcessing,
     TtsStateCallback? onTtsStateChanged,
   }) {
     this.onSttResult = onSttResult;
     this.onSttError = onSttError;
     this.onSttStopped = onSttStopped;
+    this.onSttReady = onSttReady;
+    this.onSttSpeechDetected = onSttSpeechDetected;
+    this.onSttProcessing = onSttProcessing;
     this.onTtsStateChanged = onTtsStateChanged;
   }
 
   @override
   Future<StartListeningResult> startListening() async {
+    startListeningCalls += 1;
+    final completer = pendingStartCompleter;
+    if (completer != null) {
+      pendingStartCompleter = null;
+      return completer.future;
+    }
     return nextStartResult;
   }
 
   @override
-  Future<void> stopListening() async {}
+  Future<void> stopListening() async {
+    stopListeningCalls += 1;
+  }
 
   @override
   Future<bool> speak(String text) async {
@@ -385,5 +407,409 @@ void main() {
     expect(container.read(voiceProvider).micPermanentlyDenied, isTrue);
     await voice.openAppSettings();
     expect(fakeEngine.openAppSettingsCalls, 1);
+  });
+
+  test('Automatic voice session: lifecycle states, duplicate prevention, TTS/STT coordination, timeout/retry, errors, and mic cleanup', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final fakeEngine = FakeVoiceEngineService();
+    final fakeLocation = FakeLocationService(
+      currentFix: UserLocation(
+        latitude: 10.06,
+        longitude: 76.62,
+        accuracyMeters: 10.0,
+        timestamp: DateTime.now(),
+      ),
+    );
+    int exploreCategoryCalls = 0;
+    final fakeExploreRepo = FakeRecommendationRepository(({
+      required double latitude,
+      required double longitude,
+      String? focusCategory,
+      String? tripPurpose,
+      bool isMore = false,
+    }) async {
+      if (focusCategory == 'cafe') {
+        exploreCategoryCalls += 1;
+      }
+      return RecommendationFeed(
+        mode: 'explore',
+        generatedAt: DateTime.now().toUtc(),
+        recommendations: const [
+          RecommendationItem(
+            place: CanonicalPlace(
+              placeId: 'p-auto-1',
+              provider: 'local_fixture',
+              name: 'Auto Cafe',
+              category: 'cafe',
+              latitude: 10.061,
+              longitude: 76.621,
+              distanceMeters: 150.0,
+              attribution: 'Synthetic',
+            ),
+            score: 0.9,
+            reasons: ['Matches your cafe preference'],
+          ),
+        ],
+        limitedMode: false,
+        providerUsed: 'local_fixture',
+        attribution: 'Synthetic',
+      );
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        voiceEngineServiceProvider.overrideWithValue(fakeEngine),
+        locationServiceProvider.overrideWithValue(fakeLocation),
+        recommendationRepositoryProvider.overrideWithValue(fakeExploreRepo),
+        journeyRepositoryProvider.overrideWithValue(FakeJourneyRepository()),
+        navigationHandoffServiceProvider.overrideWithValue(
+          FakeNavigationHandoffService(),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(locationProvider.notifier).initialize();
+    final loc = container.read(locationProvider).location!;
+    await container
+        .read(exploreProvider.notifier)
+        .onLocationUpdate(loc, UserPreferences.defaults());
+
+    final voice = container.read(voiceProvider.notifier);
+
+    // 1. TTS/STT coordination: opening voice session stops active TTS immediately
+    await voice.announceTurnInstruction(
+      stepKey: 'r1:0',
+      instruction: 'Turn left onto NH 85',
+      distanceMeters: 120,
+    );
+    expect(container.read(voiceProvider).isSpeaking, isTrue);
+
+    final startCompleter = Completer<StartListeningResult>();
+    fakeEngine.pendingStartCompleter = startCompleter;
+    final beginFuture = voice.beginVoiceInputSession();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(fakeEngine.stopSpeakingCalls, greaterThanOrEqualTo(1));
+    expect(container.read(voiceProvider).isSpeaking, isFalse);
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.initializing,
+    );
+
+    // While mic is initializing/active, proactive TTS & turn guidance must NOT interrupt!
+    final blockedRec = await voice.announceEligibleRecommendation(
+      container.read(exploreProvider).visibleItems,
+    );
+    expect(blockedRec, isFalse);
+    final blockedTurn = await voice.announceTurnInstruction(
+      stepKey: 'r1:1',
+      instruction: 'Turn right',
+      distanceMeters: 100,
+    );
+    expect(blockedTurn, isFalse);
+
+    // Complete mic init -> listening -> speechDetected -> processing -> recognized
+    startCompleter.complete((
+      started: true,
+      error: null,
+      permanentlyDenied: false,
+    ));
+    await beginFuture;
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.listening,
+    );
+    expect(container.read(voiceProvider).isListening, isTrue);
+
+    fakeEngine.onSttSpeechDetected?.call();
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.speechDetected,
+    );
+
+    fakeEngine.onSttResult?.call('Find', false);
+    expect(container.read(voiceProvider).liveTranscript, 'Find');
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.speechDetected,
+    );
+
+    fakeEngine.onSttProcessing?.call();
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.processing,
+    );
+
+    // 2. Final result automatically processes AND duplicate final callback is ignored!
+    fakeEngine.onSttResult?.call('Find cafes', true, confidence: 0.92);
+    fakeEngine.onSttResult?.call('Find cafes', true, confidence: 0.92);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(exploreCategoryCalls, 1);
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.recognized,
+    );
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Auto Cafe'),
+    );
+
+    // 3. Silence timeout -> timeout state -> retryListening resumes listening
+    await voice.retryListening();
+    fakeEngine.onSttError?.call(
+      'No speech detected. Tap Retry to speak again.',
+      isTimeout: true,
+    );
+    expect(container.read(voiceProvider).inputStatus, VoiceInputStatus.timeout);
+    expect(container.read(voiceProvider).isListening, isFalse);
+
+    await voice.retryListening();
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.listening,
+    );
+    expect(container.read(voiceProvider).isListening, isTrue);
+
+    // 4. Recognition error -> error state
+    fakeEngine.onSttError?.call(
+      'Speech service network error.',
+      isTimeout: false,
+    );
+    expect(container.read(voiceProvider).inputStatus, VoiceInputStatus.error);
+    expect(
+      container.read(voiceProvider).errorMessage,
+      contains('network error'),
+    );
+
+    // 5. Permission denied (temporary) -> permissionDenied state
+    fakeEngine.nextStartResult = (
+      started: false,
+      error: 'Microphone permission denied.',
+      permanentlyDenied: false,
+    );
+    await voice.retryListening();
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.permissionDenied,
+    );
+    expect(container.read(voiceProvider).micPermanentlyDenied, isFalse);
+
+    // 6. Session close releases microphone cleanly
+    fakeEngine.nextStartResult = (
+      started: true,
+      error: null,
+      permanentlyDenied: false,
+    );
+    await voice.retryListening();
+    expect(container.read(voiceProvider).isListening, isTrue);
+    final stopsBeforeClose = fakeEngine.stopListeningCalls;
+    await voice.endVoiceInputSession();
+    expect(fakeEngine.stopListeningCalls, greaterThan(stopsBeforeClose));
+    expect(container.read(voiceProvider).isListening, isFalse);
+    expect(container.read(voiceProvider).inputStatus, VoiceInputStatus.idle);
+    expect(container.read(voiceProvider).isSessionOpen, isFalse);
+  });
+
+  test('Automatic voice session: lifecycle states, duplicate prevention, TTS/STT coordination, timeout/retry, errors, and mic cleanup', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final fakeEngine = FakeVoiceEngineService();
+    final fakeLocation = FakeLocationService(
+      currentFix: UserLocation(
+        latitude: 10.06,
+        longitude: 76.62,
+        accuracyMeters: 10.0,
+        timestamp: DateTime.now(),
+      ),
+    );
+    int exploreCategoryCalls = 0;
+    final fakeExploreRepo = FakeRecommendationRepository(({
+      required double latitude,
+      required double longitude,
+      String? focusCategory,
+      String? tripPurpose,
+      bool isMore = false,
+    }) async {
+      if (focusCategory == 'cafe') {
+        exploreCategoryCalls += 1;
+      }
+      return RecommendationFeed(
+        mode: 'explore',
+        generatedAt: DateTime.now().toUtc(),
+        recommendations: const [
+          RecommendationItem(
+            place: CanonicalPlace(
+              placeId: 'p-auto-1',
+              provider: 'local_fixture',
+              name: 'Auto Cafe',
+              category: 'cafe',
+              latitude: 10.061,
+              longitude: 76.621,
+              distanceMeters: 150.0,
+              attribution: 'Synthetic',
+            ),
+            score: 0.9,
+            reasons: ['Matches your cafe preference'],
+          ),
+        ],
+        limitedMode: false,
+        providerUsed: 'local_fixture',
+        attribution: 'Synthetic',
+      );
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        voiceEngineServiceProvider.overrideWithValue(fakeEngine),
+        locationServiceProvider.overrideWithValue(fakeLocation),
+        recommendationRepositoryProvider.overrideWithValue(fakeExploreRepo),
+        journeyRepositoryProvider.overrideWithValue(FakeJourneyRepository()),
+        navigationHandoffServiceProvider.overrideWithValue(
+          FakeNavigationHandoffService(),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(locationProvider.notifier).initialize();
+    final loc = container.read(locationProvider).location!;
+    await container
+        .read(exploreProvider.notifier)
+        .onLocationUpdate(loc, UserPreferences.defaults());
+
+    final voice = container.read(voiceProvider.notifier);
+
+    // 1. TTS/STT coordination: opening voice session stops active TTS immediately
+    await voice.announceTurnInstruction(
+      stepKey: 'r1:0',
+      instruction: 'Turn left onto NH 85',
+      distanceMeters: 120,
+    );
+    expect(container.read(voiceProvider).isSpeaking, isTrue);
+
+    final startCompleter = Completer<StartListeningResult>();
+    fakeEngine.pendingStartCompleter = startCompleter;
+    final beginFuture = voice.beginVoiceInputSession();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(fakeEngine.stopSpeakingCalls, greaterThanOrEqualTo(1));
+    expect(container.read(voiceProvider).isSpeaking, isFalse);
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.initializing,
+    );
+
+    // While mic is initializing/active, proactive TTS & turn guidance must NOT interrupt!
+    final blockedRec = await voice.announceEligibleRecommendation(
+      container.read(exploreProvider).visibleItems,
+    );
+    expect(blockedRec, isFalse);
+    final blockedTurn = await voice.announceTurnInstruction(
+      stepKey: 'r1:1',
+      instruction: 'Turn right',
+      distanceMeters: 100,
+    );
+    expect(blockedTurn, isFalse);
+
+    // Complete mic init -> listening -> speechDetected -> processing -> recognized
+    startCompleter.complete((
+      started: true,
+      error: null,
+      permanentlyDenied: false,
+    ));
+    await beginFuture;
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.listening,
+    );
+    expect(container.read(voiceProvider).isListening, isTrue);
+
+    fakeEngine.onSttSpeechDetected?.call();
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.speechDetected,
+    );
+
+    fakeEngine.onSttResult?.call('Find', false);
+    expect(container.read(voiceProvider).liveTranscript, 'Find');
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.speechDetected,
+    );
+
+    fakeEngine.onSttProcessing?.call();
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.processing,
+    );
+
+    // 2. Final result automatically processes AND duplicate final callback is ignored!
+    fakeEngine.onSttResult?.call('Find cafes', true, confidence: 0.92);
+    fakeEngine.onSttResult?.call('Find cafes', true, confidence: 0.92);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(exploreCategoryCalls, 1);
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.recognized,
+    );
+    expect(
+      container.read(voiceProvider).lastAssistantReply,
+      contains('Auto Cafe'),
+    );
+
+    // 3. Silence timeout -> timeout state -> retryListening resumes listening
+    await voice.retryListening();
+    fakeEngine.onSttError?.call(
+      'No speech detected. Tap Retry to speak again.',
+      isTimeout: true,
+    );
+    expect(container.read(voiceProvider).inputStatus, VoiceInputStatus.timeout);
+    expect(container.read(voiceProvider).isListening, isFalse);
+
+    await voice.retryListening();
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.listening,
+    );
+    expect(container.read(voiceProvider).isListening, isTrue);
+
+    // 4. Recognition error -> error state
+    fakeEngine.onSttError?.call(
+      'Speech service network error.',
+      isTimeout: false,
+    );
+    expect(container.read(voiceProvider).inputStatus, VoiceInputStatus.error);
+    expect(
+      container.read(voiceProvider).errorMessage,
+      contains('network error'),
+    );
+
+    // 5. Permission denied (temporary) -> permissionDenied state
+    fakeEngine.nextStartResult = (
+      started: false,
+      error: 'Microphone permission denied.',
+      permanentlyDenied: false,
+    );
+    await voice.retryListening();
+    expect(
+      container.read(voiceProvider).inputStatus,
+      VoiceInputStatus.permissionDenied,
+    );
+    expect(container.read(voiceProvider).micPermanentlyDenied, isFalse);
+
+    // 6. Session close releases microphone cleanly
+    fakeEngine.nextStartResult = (
+      started: true,
+      error: null,
+      permanentlyDenied: false,
+    );
+    await voice.retryListening();
+    expect(container.read(voiceProvider).isListening, isTrue);
+    final stopsBeforeClose = fakeEngine.stopListeningCalls;
+    await voice.endVoiceInputSession();
+    expect(fakeEngine.stopListeningCalls, greaterThan(stopsBeforeClose));
+    expect(container.read(voiceProvider).isListening, isFalse);
+    expect(container.read(voiceProvider).inputStatus, VoiceInputStatus.idle);
+    expect(container.read(voiceProvider).isSessionOpen, isFalse);
   });
 }

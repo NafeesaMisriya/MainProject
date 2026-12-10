@@ -14,6 +14,7 @@ from app.services.providers.base import (
 )
 from app.services.providers.geoapify_geocoding import GeoapifyGeocodingProvider
 from app.services.providers.geoapify_places import GeoapifyPlacesProvider
+from app.services.providers.geoapify_routing import GeoapifyRoutingProvider
 from app.services.providers.google_stub import (
     GoogleGeocodingStub,
     GooglePlacesStub,
@@ -36,6 +37,7 @@ class ProviderRegistry:
     places_dev_fallback: PlacesProvider | None
     routing: RoutingProvider
     geocoding: GeocodingProvider
+    routing_fallback: RoutingProvider | None = None
 
     @classmethod
     def from_settings(
@@ -81,9 +83,18 @@ class ProviderRegistry:
         )
 
         routing_name = settings.routing_provider.strip().lower()
+        routing_fallback: RoutingProvider | None = None
         if routing_name == "ors":
             routing: RoutingProvider = OpenRouteServiceRoutingProvider(
                 api_key=ors_key, http_client=http_client
+            )
+            if geoapify_key:
+                routing_fallback = GeoapifyRoutingProvider(
+                    api_key=geoapify_key, http_client=http_client
+                )
+        elif routing_name == "geoapify":
+            routing = GeoapifyRoutingProvider(
+                api_key=geoapify_key, http_client=http_client
             )
         elif routing_name == "local_fixture":
             routing = LocalFixtureRoutingProvider()
@@ -118,6 +129,7 @@ class ProviderRegistry:
             places=places,
             places_dev_fallback=places_dev_fallback,
             routing=routing,
+            routing_fallback=routing_fallback,
             geocoding=geocoding,
         )
 

@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 
 from app.schemas.common import GeoPoint
 from app.schemas.place import CanonicalPlace, GeocodeCandidate
-from app.schemas.route import RoutePlan
+from app.schemas.route import RouteOptions, RoutePlan
 
 
 class ProviderError(Exception):
@@ -76,8 +76,28 @@ class RoutingProvider(ABC):
         destination: GeoPoint,
         intermediates: list[GeoPoint] | None = None,
         profile: str = "driving-car",
+        options: RouteOptions | None = None,
     ) -> RoutePlan:
         """Compute a route from origin through optional intermediates to destination."""
+
+    async def compute_routes(
+        self,
+        origin: GeoPoint,
+        destination: GeoPoint,
+        intermediates: list[GeoPoint] | None = None,
+        profile: str = "driving-car",
+        options: RouteOptions | None = None,
+    ) -> list[RoutePlan]:
+        """Compute primary + alternative routes (defaults to single-element list)."""
+        return [
+            await self.compute_route(
+                origin=origin,
+                destination=destination,
+                intermediates=intermediates,
+                profile=profile,
+                options=options,
+            )
+        ]
 
 
 class GeocodingProvider(ABC):

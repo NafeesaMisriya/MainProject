@@ -54,6 +54,17 @@ class PlaceDetailsSheet extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              if (item.detourPreviewLabel != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  item.detourPreviewLabel!,
+                  key: const Key('details_detour_label'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.secondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               if (place.address != null && place.address!.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(place.address!, style: theme.textTheme.bodySmall),

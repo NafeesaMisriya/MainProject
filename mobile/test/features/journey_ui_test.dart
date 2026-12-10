@@ -160,7 +160,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Enter destination -> activates JourneyGuidanceBanner with Advisory badge
+      // Enter destination -> shows standalone Route Preview first, then Start navigation enters active guidance
       await tester.enterText(
         find.byKey(const Key('destination_search_input')),
         'Munnar',
@@ -168,6 +168,15 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('destination_result_dest:munnar')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('active_destination_bar')), findsOneWidget);
+      expect(find.text('Route preview'), findsOneWidget);
+      expect(find.textContaining('ETA '), findsOneWidget);
+      expect(find.byKey(const Key('start_navigation_button')), findsOneWidget);
+
+      // Tap "Start navigation" -> activates JourneyGuidanceBanner with Advisory badge
+      await tester.tap(find.byKey(const Key('start_navigation_button')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('journey_guidance_banner')), findsOneWidget);

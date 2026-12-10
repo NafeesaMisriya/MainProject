@@ -11,7 +11,9 @@ import 'package:routewise/data/models/journey_models.dart';
 import 'package:routewise/data/models/recommendation.dart';
 import 'package:routewise/data/models/route_models.dart';
 import 'package:routewise/data/models/user_preferences.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:routewise/features/explore/providers/explore_provider.dart';
+import 'package:routewise/features/journey/presentation/journey_guidance_banner.dart';
 import 'package:routewise/features/journey/providers/journey_provider.dart';
 import 'package:routewise/features/voice/domain/voice_intent_parser.dart';
 import 'package:routewise/features/voice/providers/voice_provider.dart';
@@ -252,7 +254,7 @@ void main() {
     expect(announced1, isTrue);
     expect(fakeEngine.spokenTexts, hasLength(1));
     expect(fakeEngine.spokenTexts.first, contains('Hilltop Cafe'));
-    expect(fakeEngine.spokenTexts.first, contains('+3 min'));
+    expect(fakeEngine.spokenTexts.first, contains('3 minutes extra'));
     expect(container.read(voiceProvider).lastMentionedPlaceId, 'p1');
 
     // Simulate TTS finished
@@ -341,5 +343,393 @@ void main() {
     );
     await dio.get<dynamic>('/api/v1/health');
     expect(capturedHeader, equals(id1));
+  });
+
+  test('Turn-by-turn progression, rich recommendation speech, stopover removal, and auto-continue after arrival', () async {
+    final now = DateTime.utc(2026, 12, 10, 10, 0);
+    final repo = FakeJourneyRepository();
+    final handoff = FakeNavigationHandoffService();
+    final notifier = JourneyNotifier(repo, handoff, clock: () => now);
+    addTearDown(notifier.dispose);
+
+    await notifier.startJourney(
+      origin: UserLocation(
+        latitude: 10.00,
+        longitude: 76.00,
+        accuracyMeters: 8,
+        timestamp: now,
+      ),
+      destination: const JourneyDestination(
+        placeId: 'dest:munnar',
+        name: 'Munnar',
+        location: RoutePoint(latitude: 10.00, longitude: 76.10),
+      ),
+    );
+
+    // 1. Add stopover, then test explicit removeStop preserves originalDestination
+    await notifier.addIntermediateStop(
+      place: const CanonicalPlace(
+        placeId: 'stop:temp',
+        provider: 'geoapify',
+        name: 'Temp Bakery',
+        category: 'cafe',
+        latitude: 10.00,
+        longitude: 76.03,
+        attribution: 'OSM',
+      ),
+      currentLocation: UserLocation(
+        latitude: 10.00,
+        longitude: 76.00,
+        accuracyMeters: 8,
+        timestamp: now,
+      ),
+    );
+    expect(notifier.state.lastEvent?.type, JourneyEventType.stopAdded);
+    final tempStopId = notifier.state.journey!.stops.first.stopId;
+    await notifier.removeStop(
+      tempStopId,
+      UserLocation(
+        latitude: 10.00,
+        longitude: 76.00,
+        accuracyMeters: 8,
+        timestamp: now,
+      ),
+    );
+    expect(notifier.state.journey!.stops, isEmpty);
+    expect(notifier.state.journey!.originalDestination.placeId, 'dest:munnar');
+    expect(notifier.state.lastEvent?.type, JourneyEventType.stopRemoved);
+
+    // 2. Add stopover and simulate GPS arrival within 80m -> auto-completes and continues to Munnar!
+    await notifier.addIntermediateStop(
+      place: const CanonicalPlace(
+        placeId: 'stop:tea',
+        provider: 'geoapify',
+        name: 'Tea Point',
+        category: 'cafe',
+        latitude: 10.00,
+        longitude: 76.04,
+        attribution: 'OSM',
+      ),
+      currentLocation: UserLocation(
+        latitude: 10.00,
+        longitude: 76.00,
+        accuracyMeters: 8,
+        timestamp: now,
+      ),
+    );
+    expect(notifier.state.journey!.activeTarget?.placeId, 'stop:tea');
+
+    await notifier.onLocationUpdate(
+      UserLocation(
+        latitude: 10.00,
+        longitude: 76.04,
+        accuracyMeters: 8,
+        timestamp: now.add(const Duration(minutes: 4)),
+        speedMps: 5.0,
+      ),
+    );
+    expect(
+      notifier.state.lastEvent?.type,
+      JourneyEventType.stopArrivedAutoContinued,
+    );
+    expect(notifier.state.journey!.activeTarget?.placeId, 'dest:munnar');
+    expect(notifier.state.journey!.originalDestination.placeId, 'dest:munnar');
+
+    // 3. Step-indexed turn-by-turn progression + maneuver icons
+    const altRoute = RoutePlan(
+      routeId: 'ors-1',
+      label: 'Easiest',
+      provider: 'ors',
+      geometryPoints: [
+        RoutePoint(latitude: 10.00, longitude: 76.00),
+        RoutePoint(latitude: 10.00, longitude: 76.05),
+        RoutePoint(latitude: 10.00, longitude: 76.10),
+      ],
+      distanceMeters: 11000,
+      durationSeconds: 900,
+      steps: [
+        RouteStep(
+          instruction: 'Turn right onto NH 85',
+          distanceMeters: 5500,
+          durationSeconds: 450,
+          maneuverType: '1',
+          startPointIndex: 0,
+          endPointIndex: 1,
+        ),
+        RouteStep(
+          instruction: 'Arrive at Munnar',
+          distanceMeters: 5500,
+          durationSeconds: 450,
+          maneuverType: '10',
+          startPointIndex: 1,
+          endPointIndex: 2,
+        ),
+      ],
+      hasTolls: false,
+      trafficDataSource: 'static_estimate',
+      attribution: '© openrouteservice',
+    );
+    notifier.selectAlternativeRoute(altRoute);
+    expect(
+      notifier.state.lastEvent?.type,
+      JourneyEventType.alternativeSelected,
+    );
+    await notifier.onLocationUpdate(
+      UserLocation(
+        latitude: 10.00,
+        longitude: 76.08,
+        accuracyMeters: 8,
+        timestamp: now.add(const Duration(minutes: 6)),
+        speedMps: 15.0,
+      ),
+    );
+    expect(notifier.state.currentStepIndex, 1);
+    expect(notifier.state.distanceToNextManeuverMeters, lessThan(3000));
+    expect(maneuverIconForType('0'), Icons.turn_left);
+    expect(maneuverIconForType('1'), Icons.turn_right);
+    expect(maneuverIconForType('7'), Icons.roundabout_left);
+    expect(maneuverIconForType('10'), Icons.flag);
+
+    // 4. Rich recommendation announcement includes name, category, distance, detour distance, extra time & reason
+    final fakeEngine = FakeVoiceEngineService();
+    final container = ProviderContainer(
+      overrides: [
+        voiceEngineServiceProvider.overrideWithValue(fakeEngine),
+        voiceProvider.overrideWith(
+          (ref) => VoiceNotifier(ref, fakeEngine, clock: () => now),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final voice = container.read(voiceProvider.notifier);
+
+    final richText = voice.buildRecommendationAnnouncement(
+      _sampleRec(
+        'p-rich',
+        'Spice Garden Cafe',
+        category: 'cafe',
+        distanceMeters: 1200,
+        detourMinutes: 4.0,
+        detourDistanceMeters: 850,
+      ),
+      isDestinationMode: true,
+    );
+    expect(richText, contains('Spice Garden Cafe'));
+    expect(richText, contains('cafe'));
+    expect(richText, contains('1.2 km'));
+    expect(richText, contains('850 meters detour'));
+    expect(richText, contains('4 minutes extra'));
+    expect(richText, contains('Matches your cafe preference'));
+
+    // 5. Spoken turn prompt preempts POI auto-announcement
+    expect(
+      await voice.announceTurnInstruction(
+        stepKey: 'ors-1:0',
+        instruction: 'Turn right onto NH 85',
+        distanceMeters: 140,
+      ),
+      isTrue,
+    );
+    fakeEngine.onTtsStateChanged?.call(false);
+    expect(
+      await voice.announceEligibleRecommendation([
+        _sampleRec('p-yield', 'Highway Cafe'),
+      ]),
+      isFalse,
+    );
+  });
+
+  test('Turn-by-turn progression, rich recommendation speech, stopover removal, and auto-continue after arrival', () async {
+    final now = DateTime.utc(2026, 12, 10, 10, 0);
+    final repo = FakeJourneyRepository();
+    final handoff = FakeNavigationHandoffService();
+    final notifier = JourneyNotifier(repo, handoff, clock: () => now);
+    addTearDown(notifier.dispose);
+
+    await notifier.startJourney(
+      origin: UserLocation(
+        latitude: 10.00,
+        longitude: 76.00,
+        accuracyMeters: 8,
+        timestamp: now,
+      ),
+      destination: const JourneyDestination(
+        placeId: 'dest:munnar',
+        name: 'Munnar',
+        location: RoutePoint(latitude: 10.00, longitude: 76.10),
+      ),
+    );
+
+    // 1. Add stopover, then test explicit removeStop preserves originalDestination
+    await notifier.addIntermediateStop(
+      place: const CanonicalPlace(
+        placeId: 'stop:temp',
+        provider: 'geoapify',
+        name: 'Temp Bakery',
+        category: 'cafe',
+        latitude: 10.00,
+        longitude: 76.03,
+        attribution: 'OSM',
+      ),
+      currentLocation: UserLocation(
+        latitude: 10.00,
+        longitude: 76.00,
+        accuracyMeters: 8,
+        timestamp: now,
+      ),
+    );
+    expect(notifier.state.lastEvent?.type, JourneyEventType.stopAdded);
+    final tempStopId = notifier.state.journey!.stops.first.stopId;
+    await notifier.removeStop(
+      tempStopId,
+      UserLocation(
+        latitude: 10.00,
+        longitude: 76.00,
+        accuracyMeters: 8,
+        timestamp: now,
+      ),
+    );
+    expect(notifier.state.journey!.stops, isEmpty);
+    expect(notifier.state.journey!.originalDestination.placeId, 'dest:munnar');
+    expect(notifier.state.lastEvent?.type, JourneyEventType.stopRemoved);
+
+    // 2. Add stopover and simulate GPS arrival within 80m -> auto-completes and continues to Munnar!
+    await notifier.addIntermediateStop(
+      place: const CanonicalPlace(
+        placeId: 'stop:tea',
+        provider: 'geoapify',
+        name: 'Tea Point',
+        category: 'cafe',
+        latitude: 10.00,
+        longitude: 76.04,
+        attribution: 'OSM',
+      ),
+      currentLocation: UserLocation(
+        latitude: 10.00,
+        longitude: 76.00,
+        accuracyMeters: 8,
+        timestamp: now,
+      ),
+    );
+    expect(notifier.state.journey!.activeTarget?.placeId, 'stop:tea');
+
+    await notifier.onLocationUpdate(
+      UserLocation(
+        latitude: 10.00,
+        longitude: 76.04,
+        accuracyMeters: 8,
+        timestamp: now.add(const Duration(minutes: 4)),
+        speedMps: 5.0,
+      ),
+    );
+    expect(
+      notifier.state.lastEvent?.type,
+      JourneyEventType.stopArrivedAutoContinued,
+    );
+    expect(notifier.state.journey!.activeTarget?.placeId, 'dest:munnar');
+    expect(notifier.state.journey!.originalDestination.placeId, 'dest:munnar');
+
+    // 3. Step-indexed turn-by-turn progression + maneuver icons
+    const altRoute = RoutePlan(
+      routeId: 'ors-1',
+      label: 'Easiest',
+      provider: 'ors',
+      geometryPoints: [
+        RoutePoint(latitude: 10.00, longitude: 76.00),
+        RoutePoint(latitude: 10.00, longitude: 76.05),
+        RoutePoint(latitude: 10.00, longitude: 76.10),
+      ],
+      distanceMeters: 11000,
+      durationSeconds: 900,
+      steps: [
+        RouteStep(
+          instruction: 'Turn right onto NH 85',
+          distanceMeters: 5500,
+          durationSeconds: 450,
+          maneuverType: '1',
+          startPointIndex: 0,
+          endPointIndex: 1,
+        ),
+        RouteStep(
+          instruction: 'Arrive at Munnar',
+          distanceMeters: 5500,
+          durationSeconds: 450,
+          maneuverType: '10',
+          startPointIndex: 1,
+          endPointIndex: 2,
+        ),
+      ],
+      hasTolls: false,
+      trafficDataSource: 'static_estimate',
+      attribution: '© openrouteservice',
+    );
+    notifier.selectAlternativeRoute(altRoute);
+    expect(
+      notifier.state.lastEvent?.type,
+      JourneyEventType.alternativeSelected,
+    );
+    await notifier.onLocationUpdate(
+      UserLocation(
+        latitude: 10.00,
+        longitude: 76.08,
+        accuracyMeters: 8,
+        timestamp: now.add(const Duration(minutes: 6)),
+        speedMps: 15.0,
+      ),
+    );
+    expect(notifier.state.currentStepIndex, 1);
+    expect(notifier.state.distanceToNextManeuverMeters, lessThan(3000));
+    expect(maneuverIconForType('0'), Icons.turn_left);
+    expect(maneuverIconForType('1'), Icons.turn_right);
+    expect(maneuverIconForType('7'), Icons.roundabout_left);
+    expect(maneuverIconForType('10'), Icons.flag);
+
+    // 4. Rich recommendation announcement includes name, category, distance, detour distance, extra time & reason
+    final fakeEngine = FakeVoiceEngineService();
+    final container = ProviderContainer(
+      overrides: [
+        voiceEngineServiceProvider.overrideWithValue(fakeEngine),
+        voiceProvider.overrideWith(
+          (ref) => VoiceNotifier(ref, fakeEngine, clock: () => now),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final voice = container.read(voiceProvider.notifier);
+
+    final richText = voice.buildRecommendationAnnouncement(
+      _sampleRec(
+        'p-rich',
+        'Spice Garden Cafe',
+        category: 'cafe',
+        distanceMeters: 1200,
+        detourMinutes: 4.0,
+        detourDistanceMeters: 850,
+      ),
+      isDestinationMode: true,
+    );
+    expect(richText, contains('Spice Garden Cafe'));
+    expect(richText, contains('cafe'));
+    expect(richText, contains('1.2 km'));
+    expect(richText, contains('850 meters detour'));
+    expect(richText, contains('4 minutes extra'));
+    expect(richText, contains('Matches your cafe preference'));
+
+    // 5. Spoken turn prompt preempts POI auto-announcement
+    expect(
+      await voice.announceTurnInstruction(
+        stepKey: 'ors-1:0',
+        instruction: 'Turn right onto NH 85',
+        distanceMeters: 140,
+      ),
+      isTrue,
+    );
+    fakeEngine.onTtsStateChanged?.call(false);
+    expect(
+      await voice.announceEligibleRecommendation([
+        _sampleRec('p-yield', 'Highway Cafe'),
+      ]),
+      isFalse,
+    );
   });
 }

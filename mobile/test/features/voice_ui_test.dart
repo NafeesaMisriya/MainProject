@@ -152,4 +152,114 @@ void main() {
       expect(fakeEngine.openAppSettingsCalls, 1);
     },
   );
+
+  testWidgets(
+    'Automatic voice sheet: auto-starts listening on open, shows states/timeout/retry, and releases mic on close',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'routewise_onboarding_completed': true,
+      });
+
+      final fakeEngine = FakeVoiceEngineService();
+      final fakeLocation = FakeLocationService(
+        currentFix: UserLocation(
+          latitude: 10.06,
+          longitude: 76.62,
+          accuracyMeters: 10.0,
+          timestamp: DateTime.now(),
+        ),
+      );
+      final fakeExploreRepo = FakeRecommendationRepository(({
+        required double latitude,
+        required double longitude,
+        String? focusCategory,
+        String? tripPurpose,
+        bool isMore = false,
+      }) async {
+        return RecommendationFeed(
+          mode: 'explore',
+          generatedAt: DateTime.now().toUtc(),
+          recommendations: const [
+            RecommendationItem(
+              place: CanonicalPlace(
+                placeId: 'p-cafe-auto',
+                provider: 'local_fixture',
+                name: 'Auto Listen Cafe',
+                category: 'cafe',
+                latitude: 10.061,
+                longitude: 76.621,
+                distanceMeters: 180.0,
+                attribution: 'Synthetic',
+              ),
+              score: 0.9,
+              reasons: ['Matches your cafe preference'],
+            ),
+          ],
+          limitedMode: false,
+          providerUsed: 'local_fixture',
+          attribution: 'Synthetic',
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            healthRepositoryProvider.overrideWithValue(_OkHealthRepo()),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+            recommendationRepositoryProvider.overrideWithValue(fakeExploreRepo),
+            journeyRepositoryProvider.overrideWithValue(
+              FakeJourneyRepository(),
+            ),
+            navigationHandoffServiceProvider.overrideWithValue(
+              FakeNavigationHandoffService(),
+            ),
+            voiceEngineServiceProvider.overrideWithValue(fakeEngine),
+          ],
+          child: RouteWiseApp(
+            mapBuilder: (context, styleUrl, onStyleLoaded) => const ColoredBox(
+              key: Key('stub_map_canvas'),
+              color: Colors.teal,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Opening voice sheet automatically starts listening with no extra mic tap!
+      expect(fakeEngine.startListeningCalls, 0);
+      await tester.tap(find.byKey(const Key('voice_mic_fab')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('voice_assistant_sheet')), findsOneWidget);
+      expect(fakeEngine.startListeningCalls, 1);
+      expect(find.text('Listening...'), findsOneWidget);
+
+      // 2. Speech detected UI state
+      fakeEngine.onSttSpeechDetected?.call();
+      await tester.pump();
+      expect(find.text('Speech detected...'), findsOneWidget);
+
+      // 3. Timeout shows "No speech detected" + Retry button, and Retry restarts mic
+      fakeEngine.onSttError?.call(
+        'No speech detected. Tap Retry to speak again.',
+        isTimeout: true,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('No speech detected'), findsOneWidget);
+      expect(find.byKey(const Key('voice_retry_button')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('voice_retry_button')));
+      await tester.pumpAndSettle();
+      expect(fakeEngine.startListeningCalls, 2);
+      expect(find.text('Listening...'), findsOneWidget);
+
+      // 4. Closing sheet automatically releases microphone resources
+      final stopsBeforeClose = fakeEngine.stopListeningCalls;
+      Navigator.of(
+        tester.element(find.byKey(const Key('voice_assistant_sheet'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('voice_assistant_sheet')), findsNothing);
+      expect(fakeEngine.stopListeningCalls, greaterThan(stopsBeforeClose));
+    },
+  );
 }

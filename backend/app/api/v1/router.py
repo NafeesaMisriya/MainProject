@@ -11,6 +11,7 @@ from app.api.v1 import (
     places,
     preferences,
     recommendations,
+    routes,
 )
 
 api_router = APIRouter(prefix="/api/v1")
@@ -18,6 +19,7 @@ api_router.include_router(health.router)
 api_router.include_router(account.router)
 api_router.include_router(preferences.router)
 api_router.include_router(recommendations.router)
+api_router.include_router(routes.router)
 api_router.include_router(places.router)
 api_router.include_router(feedback.router)
 api_router.include_router(geocoding.router)

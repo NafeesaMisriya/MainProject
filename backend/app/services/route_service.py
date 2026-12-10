@@ -7,7 +7,7 @@ from app.core.budget import RequestBudgetGuard
 from app.core.cache import TTLCache
 from app.schemas.common import GeoPoint
 from app.schemas.place import CanonicalPlace
-from app.schemas.route import RoutePlan
+from app.schemas.route import RouteOptions, RoutePlan
 from app.services.discovery_service import (
     DiscoveryService,
     deduplicate_places,
@@ -85,6 +85,7 @@ def build_route_cache_key(
     origin: GeoPoint,
     destination: GeoPoint,
     intermediates: list[GeoPoint] | None = None,
+    options: RouteOptions | None = None,
 ) -> str:
     """Build deterministic geohash-bucketed cache key shared by Route & Journey services."""
     o_gh = encode_geohash(origin.latitude, origin.longitude, precision=6)
@@ -93,7 +94,55 @@ def build_route_cache_key(
         encode_geohash(p.latitude, p.longitude, precision=6)
         for p in (intermediates or [])
     )
-    return f"route:{o_gh}:{mid_gh}:{d_gh}"
+    opt_sig = options.cache_signature() if options is not None else "default"
+    return f"route:{o_gh}:{mid_gh}:{d_gh}:{opt_sig}"
+
+
+def label_and_rank_alternatives(
+    routes: list[RoutePlan],
+    preference: str = "fastest",
+) -> list[RoutePlan]:
+    """Honestly label Fastest / Shortest / Easiest without mislabelling easiest as fastest."""
+    if not routes:
+        return []
+    fastest_idx = min(range(len(routes)), key=lambda i: routes[i].duration_seconds)
+    shortest_idx = min(range(len(routes)), key=lambda i: routes[i].distance_meters)
+    easiest_idx = min(
+        range(len(routes)),
+        key=lambda i: (
+            routes[i].complexity_score
+            if routes[i].complexity_score is not None
+            else float(routes[i].maneuver_count)
+        ),
+    )
+
+    labeled: list[RoutePlan] = []
+    for idx, r in enumerate(routes):
+        tags: list[str] = []
+        if idx == fastest_idx:
+            tags.append("Fastest")
+        if idx == shortest_idx and idx != fastest_idx:
+            tags.append("Shortest")
+        if idx == easiest_idx and idx not in {fastest_idx, shortest_idx}:
+            tags.append("Easiest")
+        elif idx == easiest_idx and preference == "easiest":
+            # Explicitly show Easiest alongside Fastest/Shortest if it ties, never falsely
+            if "Easiest" not in tags:
+                tags.append("Easiest")
+        label = " · ".join(tags) if tags else f"Alternative {idx + 1}"
+        labeled.append(r.model_copy(update={"label": label}))
+
+    if preference == "shortest":
+        preferred_idx = shortest_idx
+    elif preference == "easiest":
+        preferred_idx = easiest_idx
+    else:
+        preferred_idx = fastest_idx
+
+    ordered = [labeled[preferred_idx]] + [
+        r for i, r in enumerate(labeled) if i != preferred_idx
+    ]
+    return ordered
 
 
 class RouteDiscoveryService:
@@ -112,18 +161,22 @@ class RouteDiscoveryService:
             registry=registry, cache=cache, budget=budget
         )
 
-    async def compute_cached_route(
+    async def compute_cached_routes(
         self,
         origin: GeoPoint,
         destination: GeoPoint,
         intermediates: list[GeoPoint] | None = None,
+        options: RouteOptions | None = None,
         user_key: str = "local-guest",
         user_tier: str = "guest",
         debug_override: bool = False,
         consume_user_quota: bool = True,
-    ) -> tuple[RoutePlan | None, str | None]:
-        """Compute a route with TTL caching and budget guards. Returns (route, error_reason)."""
-        cache_key = build_route_cache_key(origin, destination, intermediates)
+    ) -> tuple[list[RoutePlan], str | None]:
+        """Compute primary + alternative routes with TTL caching, budget guards, and fallback."""
+        opts = options or RouteOptions(include_alternatives=True)
+        cache_key = build_route_cache_key(
+            origin, destination, intermediates, options=opts
+        )
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached, None
@@ -136,28 +189,96 @@ class RouteDiscoveryService:
                 debug_override=debug_override,
             )
             if not user_decision.allowed:
-                return None, user_decision.reason or "user_quota"
+                return [], user_decision.reason or "user_quota"
 
         routing = self._registry.routing
         prov_decision = self._budget.check_and_consume_provider_quota(routing.name)
-        if not prov_decision.allowed:
-            return None, prov_decision.reason or "provider_budget"
+        primary_err: str | None = None
 
-        try:
-            plan = await routing.compute_route(
-                origin=origin,
-                destination=destination,
-                intermediates=intermediates,
-            )
-            self._cache.set(cache_key, plan)
-            return plan, None
-        except ProviderConfigError:
-            return None, "provider_not_configured"
-        except ProviderQuotaExceededError:
-            return None, "provider_quota"
-        except ProviderError as exc:
-            logger.warning("Routing provider error: %s", type(exc).__name__)
-            return None, "provider_unavailable"
+        if prov_decision.allowed:
+            try:
+                plans = await routing.compute_routes(
+                    origin=origin,
+                    destination=destination,
+                    intermediates=intermediates,
+                    options=opts,
+                )
+                ranked = label_and_rank_alternatives(plans, preference=opts.preference)
+                self._cache.set(cache_key, ranked)
+                # Also seed default single-route cache for JourneyService reuse
+                if ranked:
+                    default_key = build_route_cache_key(
+                        origin, destination, intermediates
+                    )
+                    self._cache.set(default_key, ranked[0])
+                return ranked, None
+            except ProviderConfigError:
+                primary_err = "provider_not_configured"
+            except ProviderQuotaExceededError:
+                primary_err = "provider_quota"
+            except ProviderError as exc:
+                logger.warning("Routing provider error: %s", type(exc).__name__)
+                primary_err = "provider_unavailable"
+        else:
+            primary_err = prov_decision.reason or "provider_budget"
+
+        # Try zero-cost Geoapify Routing fallback when configured
+        fallback = self._registry.routing_fallback
+        if fallback is not None:
+            fb_decision = self._budget.check_and_consume_provider_quota(fallback.name)
+            if fb_decision.allowed:
+                try:
+                    fb_plans = await fallback.compute_routes(
+                        origin=origin,
+                        destination=destination,
+                        intermediates=intermediates,
+                        options=opts,
+                    )
+                    ranked_fb = label_and_rank_alternatives(
+                        fb_plans, preference=opts.preference
+                    )
+                    self._cache.set(cache_key, ranked_fb)
+                    if ranked_fb:
+                        default_key = build_route_cache_key(
+                            origin, destination, intermediates
+                        )
+                        self._cache.set(default_key, ranked_fb[0])
+                    return ranked_fb, None
+                except ProviderError as exc:
+                    logger.warning("Fallback routing error: %s", type(exc).__name__)
+
+        return [], primary_err or "route_unavailable"
+
+    async def compute_cached_route(
+        self,
+        origin: GeoPoint,
+        destination: GeoPoint,
+        intermediates: list[GeoPoint] | None = None,
+        user_key: str = "local-guest",
+        user_tier: str = "guest",
+        debug_override: bool = False,
+        consume_user_quota: bool = True,
+    ) -> tuple[RoutePlan | None, str | None]:
+        """Compute a single route with TTL caching, budget guards, and fallback."""
+        cache_key = build_route_cache_key(origin, destination, intermediates)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return cached, None
+
+        plans, err = await self.compute_cached_routes(
+            origin=origin,
+            destination=destination,
+            intermediates=intermediates,
+            options=RouteOptions(include_alternatives=False),
+            user_key=user_key,
+            user_tier=user_tier,
+            debug_override=debug_override,
+            consume_user_quota=consume_user_quota,
+        )
+        if not plans:
+            return None, err
+        self._cache.set(cache_key, plans[0])
+        return plans[0], None
 
     async def discover_along_route(
         self,

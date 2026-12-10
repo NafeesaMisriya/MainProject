@@ -86,6 +86,25 @@ class JourneyRepository {
     }
   }
 
+  Future<JourneyResponse> removeStop({
+    required String journeyId,
+    required String stopId,
+    required RoutePoint currentLocation,
+  }) async {
+    try {
+      final res = await _dio.delete<Map<String, dynamic>>(
+        '/api/v1/journeys/$journeyId/stops/$stopId',
+        queryParameters: <String, dynamic>{
+          'lat': currentLocation.latitude,
+          'lng': currentLocation.longitude,
+        },
+      );
+      return JourneyResponse.fromJson(res.data ?? const {});
+    } on DioException catch (e) {
+      throw mapDioException(e);
+    }
+  }
+
   Future<JourneyResponse> reroute({
     required String journeyId,
     required RoutePoint currentLocation,

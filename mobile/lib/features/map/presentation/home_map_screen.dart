@@ -55,6 +55,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
 
   MapLibreMapController? _mapController;
   bool _hasCenteredOnUser = false;
+  bool _followUserCamera = true;
   bool _styleLoaded = false;
   int _overlaySyncVersion = 0;
 
@@ -131,20 +132,39 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
       if (syncVersion != _overlaySyncVersion) return;
 
       final activeRoute = journeyState.routePlan ?? destState.routePlan;
-      if ((journeyState.isActive || destState.isActive) &&
-          activeRoute != null &&
-          activeRoute.hasUsableGeometry) {
-        final routePoints = activeRoute.validGeometryPoints
-            .map((pt) => LatLng(pt.latitude, pt.longitude))
-            .toList();
-        await controller.addLine(
-          LineOptions(
-            geometry: routePoints,
-            lineColor: '#0F766E',
-            lineWidth: 5.0,
-            lineOpacity: 0.9,
-          ),
-        );
+      if (journeyState.isActive || destState.isActive) {
+        // Draw unselected alternative routes first in muted slate-gray.
+        for (final alt in destState.alternatives) {
+          if (activeRoute != null && alt.routeId == activeRoute.routeId) {
+            continue;
+          }
+          if (!alt.hasUsableGeometry) continue;
+          final altPts = alt.validGeometryPoints
+              .map((pt) => LatLng(pt.latitude, pt.longitude))
+              .toList();
+          await controller.addLine(
+            LineOptions(
+              geometry: altPts,
+              lineColor: '#64748B',
+              lineWidth: 4.0,
+              lineOpacity: 0.6,
+            ),
+          );
+        }
+        // Draw selected active route on top in high-contrast teal.
+        if (activeRoute != null && activeRoute.hasUsableGeometry) {
+          final routePoints = activeRoute.validGeometryPoints
+              .map((pt) => LatLng(pt.latitude, pt.longitude))
+              .toList();
+          await controller.addLine(
+            LineOptions(
+              geometry: routePoints,
+              lineColor: '#0F766E',
+              lineWidth: 5.5,
+              lineOpacity: 0.95,
+            ),
+          );
+        }
       }
 
       // Draw pending/active intermediate stop pins (amber) if any.
@@ -233,8 +253,43 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     );
     if (confirmed == true && mounted) {
       ref.read(destinationProvider.notifier).clearDestination();
+      ref.read(voiceProvider.notifier).resetTurnAnnouncements();
       await ref.read(journeyProvider.notifier).clearJourney();
     }
+  }
+
+  /// Shared route-preview trigger for both destination search selection and
+  /// Explore recommendation selection (independent of active navigation).
+  Future<void> _previewRouteToDestination(GeocodeCandidate candidate) async {
+    var loc = ref.read(locationProvider).location;
+    if (loc == null) {
+      await ref.read(locationProvider.notifier).refreshLocation();
+      if (!mounted) return;
+      loc = ref.read(locationProvider).location;
+    }
+    if (loc == null) return;
+    final prefs = ref.read(preferencesProvider).preferences;
+    await ref
+        .read(destinationProvider.notifier)
+        .setDestination(candidate, loc, prefs);
+  }
+
+  Future<void> _startNavigationForPreviewedDestination() async {
+    final destState = ref.read(destinationProvider);
+    final activeDest = destState.activeDestination;
+    final loc = ref.read(locationProvider).location;
+    if (activeDest == null || loc == null) return;
+    await ref
+        .read(journeyProvider.notifier)
+        .startJourney(
+          origin: loc,
+          destination: JourneyDestination(
+            placeId: activeDest.placeId,
+            name: activeDest.name,
+            location: activeDest.location,
+          ),
+          initialRoute: destState.routePlan,
+        );
   }
 
   void _openPlaceDetails(RecommendationItem item) {
@@ -244,9 +299,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
         .read(exploreProvider)
         .savedPlaceIds
         .contains(item.place.placeId);
-    final hasActiveJourney =
-        ref.read(journeyProvider).isActive ||
-        ref.read(destinationProvider).isActive;
+    final hasActiveJourney = ref.read(journeyProvider).isActive;
     final currentLoc = ref.read(locationProvider).location;
     showModalBottomSheet<void>(
       context: context,
@@ -256,10 +309,27 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
         isSaved: isSaved,
         hasActiveJourney: hasActiveJourney,
         onAddStopOrNavigate: currentLoc != null
-            ? () => journeyNotifier.addIntermediateStop(
-                place: item.place,
-                currentLocation: currentLoc,
-              )
+            ? () {
+                if (hasActiveJourney) {
+                  journeyNotifier.addIntermediateStop(
+                    place: item.place,
+                    currentLocation: currentLoc,
+                  );
+                } else {
+                  final candidate = GeocodeCandidate(
+                    placeId: item.place.placeId,
+                    provider: item.place.provider,
+                    name: item.place.name,
+                    location: RoutePoint(
+                      latitude: item.place.latitude,
+                      longitude: item.place.longitude,
+                    ),
+                    formattedAddress: item.place.address,
+                    attribution: item.place.attribution,
+                  );
+                  _previewRouteToDestination(candidate);
+                }
+              }
             : null,
         onSave: (collection) =>
             exploreNotifier.savePlace(item.place, collection: collection),
@@ -291,6 +361,8 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
         if (!_hasCenteredOnUser) {
           _hasCenteredOnUser = true;
           _centerOnLatLng(loc.latitude, loc.longitude);
+        } else if (_followUserCamera && ref.read(journeyProvider).isActive) {
+          _centerOnLatLng(loc.latitude, loc.longitude, zoom: 16.0);
         }
         final prefs = ref.read(preferencesProvider).preferences;
         final isDestActive = ref.read(destinationProvider).isActive;
@@ -341,6 +413,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
     // Keep MapLibre route polyline, destination pin, and route markers synced.
     ref.listen<DestinationState>(destinationProvider, (previous, next) {
       if (previous?.routePlan != next.routePlan ||
+          previous?.alternatives != next.alternatives ||
           previous?.activeDestination != next.activeDestination ||
           previous?.items != next.items ||
           previous?.selectedPlaceId != next.selectedPlaceId) {
@@ -367,7 +440,7 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
       }
     });
 
-    // Keep MapLibre journey polyline & intermediate stop pins synced.
+    // Keep MapLibre journey polyline, intermediate stop pins & spoken turns synced.
     ref.listen<JourneyControllerState>(journeyProvider, (previous, next) {
       if (previous?.routePlan != next.routePlan ||
           previous?.journey != next.journey) {
@@ -380,6 +453,38 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
             next.routePlan != null &&
             next.routePlan!.hasUsableGeometry) {
           _fitRouteBounds(next.routePlan!.validGeometryPoints);
+        }
+      }
+      if (next.isActive) {
+        final evt = next.lastEvent;
+        if (evt != null && evt.id != previous?.lastEvent?.id) {
+          voiceNotifier.announceJourneyEvent(
+            eventId: evt.id,
+            message: evt.announcement,
+          );
+          if (evt.refreshesCorridor && ref.read(destinationProvider).isActive) {
+            destNotifier.refreshManual();
+          }
+        }
+        if (next.destinationReached &&
+            !(previous?.destinationReached ?? false)) {
+          voiceNotifier.announceTurnInstruction(
+            stepKey: 'arrival',
+            instruction: 'You have reached your destination.',
+            distanceMeters: 0,
+            isDestinationReached: true,
+          );
+        } else if (next.currentStep != null &&
+            (previous?.currentStepIndex != next.currentStepIndex ||
+                previous?.distanceToNextManeuverMeters !=
+                    next.distanceToNextManeuverMeters)) {
+          final step = next.currentStep!;
+          voiceNotifier.announceTurnInstruction(
+            stepKey:
+                '${next.routePlan?.routeId ?? 'r'}:${next.currentStepIndex}',
+            instruction: step.instruction,
+            distanceMeters: next.distanceToNextManeuverMeters,
+          );
         }
       }
     });
@@ -468,6 +573,24 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                       JourneyGuidanceBanner(
                         journeyState: journeyState,
                         fallbackRoute: destState.routePlan,
+                        alternatives: destState.alternatives,
+                        routeOptions: destState.routeOptions,
+                        isLoadingAlternatives: destState.isLoadingAlternatives,
+                        onSelectAlternative: (alt) {
+                          destNotifier.selectAlternative(alt);
+                          journeyNotifier.selectAlternativeRoute(alt);
+                          voiceNotifier.resetTurnAnnouncements();
+                        },
+                        onChangeRouteOptions: (opts) async {
+                          await destNotifier.fetchAlternatives(options: opts);
+                          final updated = ref
+                              .read(destinationProvider)
+                              .routePlan;
+                          if (updated != null && updated.hasUsableGeometry) {
+                            journeyNotifier.selectAlternativeRoute(updated);
+                            voiceNotifier.resetTurnAnnouncements();
+                          }
+                        },
                         onRetryRoute: locState.location != null
                             ? () =>
                                   journeyNotifier.retryRoute(locState.location!)
@@ -484,6 +607,12 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                             journeyNotifier.skipStop(stopId, loc);
                           }
                         },
+                        onRemoveStop: (stopId) {
+                          final loc = locState.location;
+                          if (loc != null) {
+                            journeyNotifier.removeStop(stopId, loc);
+                          }
+                        },
                         onOpenInGoogleMaps: () {
                           journeyNotifier.openActiveLegInGoogleMaps();
                         },
@@ -497,22 +626,16 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                               query,
                               biasLocation: locState.location,
                             ),
-                        onSelectCandidate: (candidate) {
-                          final loc = locState.location;
-                          if (loc == null) return;
-                          final prefs = ref
-                              .read(preferencesProvider)
-                              .preferences;
-                          destNotifier.setDestination(candidate, loc, prefs);
-                          journeyNotifier.startJourney(
-                            origin: loc,
-                            destination: JourneyDestination(
-                              placeId: candidate.placeId,
-                              name: candidate.name,
-                              location: candidate.location,
-                            ),
-                          );
+                        onSelectCandidate: _previewRouteToDestination,
+                        onStartNavigation:
+                            _startNavigationForPreviewedDestination,
+                        onSelectAlternative: (alt) {
+                          destNotifier.selectAlternative(alt);
                         },
+                        onChangeRouteOptions: (opts) {
+                          destNotifier.fetchAlternatives(options: opts);
+                        },
+                        onRetryRoute: destNotifier.refreshManual,
                         onRequestClearDestination: _confirmClearDestination,
                       ),
                     const SizedBox(height: 8),
@@ -590,9 +713,16 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                               heroTag: 'recenter_location',
                               tooltip: 'Center on my location',
                               onPressed: () {
+                                _followUserCamera = true;
                                 final loc = locState.location;
                                 if (loc != null) {
-                                  _centerOnLatLng(loc.latitude, loc.longitude);
+                                  _centerOnLatLng(
+                                    loc.latitude,
+                                    loc.longitude,
+                                    zoom: ref.read(journeyProvider).isActive
+                                        ? 16.0
+                                        : 14.5,
+                                  );
                                 } else {
                                   locNotifier.requestPermissionAndFetch();
                                 }
@@ -632,16 +762,32 @@ class _HomeMapScreenState extends ConsumerState<HomeMapScreen> {
                             ? destNotifier.refreshManual
                             : exploreNotifier.refreshManual,
                         onSelectPlace: (item) {
-                          if (destState.isActive) {
-                            destNotifier.selectPlace(item.place.placeId);
+                          if (journeyState.isActive) {
+                            if (destState.isActive) {
+                              destNotifier.selectPlace(item.place.placeId);
+                            } else {
+                              exploreNotifier.selectPlace(item.place.placeId);
+                            }
+                            _centerOnLatLng(
+                              item.place.latitude,
+                              item.place.longitude,
+                              zoom: 15.5,
+                            );
                           } else {
                             exploreNotifier.selectPlace(item.place.placeId);
+                            final candidate = GeocodeCandidate(
+                              placeId: item.place.placeId,
+                              provider: item.place.provider,
+                              name: item.place.name,
+                              location: RoutePoint(
+                                latitude: item.place.latitude,
+                                longitude: item.place.longitude,
+                              ),
+                              formattedAddress: item.place.address,
+                              attribution: item.place.attribution,
+                            );
+                            _previewRouteToDestination(candidate);
                           }
-                          _centerOnLatLng(
-                            item.place.latitude,
-                            item.place.longitude,
-                            zoom: 15.5,
-                          );
                           voiceNotifier.announceSelectedPlace(item);
                         },
                         onOpenDetails: _openPlaceDetails,

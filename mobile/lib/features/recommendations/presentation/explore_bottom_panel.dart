@@ -215,7 +215,7 @@ class ExploreBottomPanel extends StatelessWidget {
               )
             else
               SizedBox(
-                height: 158,
+                height: 174,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: visible.length + 1,
@@ -281,17 +281,21 @@ class ExploreBottomPanel extends StatelessWidget {
                                   ],
                                 ),
                                 const SizedBox(height: 3),
-                                Text(
-                                  item.detourPreviewLabel ??
-                                      '${place.formattedDistance} · ${place.ratingLabel}',
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: item.detourPreviewLabel != null
-                                        ? theme.colorScheme.secondary
-                                        : null,
-                                    fontWeight: item.detourPreviewLabel != null
-                                        ? FontWeight.w600
-                                        : null,
+                                if (item.detourPreviewLabel != null) ...[
+                                  Text(
+                                    item.detourPreviewLabel!,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: theme.colorScheme.secondary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
+                                  const SizedBox(height: 2),
+                                ],
+                                Text(
+                                  '${place.formattedDistance} · ${place.ratingLabel}',
+                                  style: theme.textTheme.labelSmall,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),

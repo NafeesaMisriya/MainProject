@@ -24,6 +24,33 @@ enum NavigationStatus {
   destinationReached,
 }
 
+/// Significant journey lifecycle event used to drive spoken announcements & corridor refreshes.
+enum JourneyEventType {
+  navigationStarted,
+  stopAdded,
+  stopArrivedAutoContinued,
+  stopCompleted,
+  stopSkipped,
+  stopRemoved,
+  routeRecalculated,
+  alternativeSelected,
+}
+
+@immutable
+class JourneyEvent {
+  const JourneyEvent({
+    required this.id,
+    required this.type,
+    required this.announcement,
+    this.refreshesCorridor = false,
+  });
+
+  final String id;
+  final JourneyEventType type;
+  final String announcement;
+  final bool refreshesCorridor;
+}
+
 /// Result of projecting a GPS point onto a route polyline.
 @immutable
 class RouteProgressMetrics {
@@ -32,12 +59,14 @@ class RouteProgressMetrics {
     required this.remainingDistanceMeters,
     required this.remainingDurationSeconds,
     required this.progressFraction,
+    this.projectedSegmentIndex = 0,
   });
 
   final double distanceFromRouteMeters;
   final double remainingDistanceMeters;
   final double remainingDurationSeconds;
   final double progressFraction;
+  final int projectedSegmentIndex;
 }
 
 /// Projects [point] onto [polyline] using equirectangular segment projection
@@ -73,6 +102,7 @@ RouteProgressMetrics projectLocationOntoRoute(
 
   var bestDist = double.infinity;
   var bestTraveled = 0.0;
+  var bestSegIndex = 0;
   var cumBefore = 0.0;
 
   final cosLat = cos(point.latitude * pi / 180.0);
@@ -98,6 +128,7 @@ RouteProgressMetrics projectLocationOntoRoute(
     if (dist < bestDist) {
       bestDist = dist;
       bestTraveled = cumBefore + t * segLengths[i];
+      bestSegIndex = i;
     }
     cumBefore += segLengths[i];
   }
@@ -118,6 +149,7 @@ RouteProgressMetrics projectLocationOntoRoute(
     remainingDistanceMeters: remainingDist,
     remainingDurationSeconds: remainingDur,
     progressFraction: progress,
+    projectedSegmentIndex: bestSegIndex,
   );
 }
 
@@ -161,7 +193,9 @@ class JourneyControllerState {
     this.estimatedArrivalTime,
     this.progressFraction = 0.0,
     this.currentSpeedKmh,
+    this.distanceToNextManeuverMeters,
     this.destinationReached = false,
+    this.lastEvent,
   });
 
   final JourneyState? journey;
@@ -179,7 +213,9 @@ class JourneyControllerState {
   final DateTime? estimatedArrivalTime;
   final double progressFraction;
   final double? currentSpeedKmh;
+  final double? distanceToNextManeuverMeters;
   final bool destinationReached;
+  final JourneyEvent? lastEvent;
 
   bool get isActive => journey != null && journey!.isActive;
 
@@ -228,7 +264,9 @@ class JourneyControllerState {
     double? progressFraction,
     double? currentSpeedKmh,
     bool clearSpeed = false,
+    double? distanceToNextManeuverMeters,
     bool? destinationReached,
+    JourneyEvent? lastEvent,
   }) {
     return JourneyControllerState(
       journey: clearJourney ? null : (journey ?? this.journey),
@@ -260,7 +298,11 @@ class JourneyControllerState {
       currentSpeedKmh: clearSpeed
           ? null
           : (currentSpeedKmh ?? this.currentSpeedKmh),
+      distanceToNextManeuverMeters: clearRemainingMetrics
+          ? null
+          : (distanceToNextManeuverMeters ?? this.distanceToNextManeuverMeters),
       destinationReached: destinationReached ?? this.destinationReached,
+      lastEvent: lastEvent ?? this.lastEvent,
     );
   }
 }
@@ -287,6 +329,22 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
   static const _logger = AppLogger('Journey');
 
   DateTime? _lastRerouteAt;
+  final Set<String> _autoCompletedStopIds = <String>{};
+  int _eventSeq = 0;
+
+  JourneyEvent _emitEvent(
+    JourneyEventType type,
+    String announcement, {
+    bool refreshesCorridor = false,
+  }) {
+    _eventSeq += 1;
+    return JourneyEvent(
+      id: 'jevt-$_eventSeq',
+      type: type,
+      announcement: announcement,
+      refreshesCorridor: refreshesCorridor,
+    );
+  }
 
   JourneyControllerState _withInitialRouteMetrics(
     JourneyControllerState base,
@@ -305,8 +363,66 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       progressFraction: 0.0,
       currentSpeedKmh: speedKmh,
       clearSpeed: speedKmh == null,
+      distanceToNextManeuverMeters: route.steps.isNotEmpty
+          ? route.steps.first.distanceMeters
+          : null,
       destinationReached: false,
     );
+  }
+
+  /// Switches the active journey to a user-selected alternative route.
+  void selectAlternativeRoute(RoutePlan route) {
+    if (!route.hasUsableGeometry) return;
+    state = _withInitialRouteMetrics(
+      state.copyWith(
+        currentStepIndex: 0,
+        clearError: true,
+        limitedMode: false,
+        clearLimitedReason: true,
+        lastEvent: _emitEvent(
+          JourneyEventType.alternativeSelected,
+          'Switched to ${route.label} route, ${route.formattedDistance}, ${route.formattedDuration}.',
+          refreshesCorridor: true,
+        ),
+      ),
+      route,
+      speedKmh: state.currentSpeedKmh,
+    );
+  }
+
+  static (int stepIndex, double? distToNextManeuver) _computeStepProgress(
+    RoutePoint userPt,
+    List<RoutePoint> polyline,
+    List<RouteStep> steps,
+    int projectedSegIndex,
+    int fallbackStepIndex,
+  ) {
+    if (steps.isEmpty) return (0, null);
+    var activeIdx = fallbackStepIndex.clamp(0, steps.length - 1);
+    for (var i = 0; i < steps.length; i++) {
+      final start = steps[i].startPointIndex;
+      final end = steps[i].endPointIndex;
+      if (start != null &&
+          end != null &&
+          ((projectedSegIndex >= start && projectedSegIndex < end) ||
+              (start == end && projectedSegIndex == start))) {
+        activeIdx = i;
+        break;
+      }
+    }
+    final activeStep = steps[activeIdx];
+    final endIdx = activeStep.endPointIndex;
+    if (endIdx != null && endIdx >= 0 && endIdx < polyline.length) {
+      final target = polyline[endIdx];
+      final dist = haversineDistanceMeters(
+        userPt.latitude,
+        userPt.longitude,
+        target.latitude,
+        target.longitude,
+      );
+      return (activeIdx, dist);
+    }
+    return (activeIdx, activeStep.distanceMeters);
   }
 
   /// Syncs a valid route already computed by [DestinationNotifier] if the
@@ -325,10 +441,33 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
     );
   }
 
+  /// Resolves the active route with strict user-selection precedence:
+  /// 1. User-selected preview [initialRoute] if it has usable geometry
+  /// 2. Backend [backendRoute] if it has usable geometry
+  /// 3. Existing [existingRoute] if it has usable geometry
+  /// 4. Fallback to first non-null route (preserving existing unavailable/error handling)
+  static RoutePlan? _selectEffectiveRoute({
+    RoutePlan? initialRoute,
+    RoutePlan? backendRoute,
+    RoutePlan? existingRoute,
+  }) {
+    if (initialRoute != null && initialRoute.hasUsableGeometry) {
+      return initialRoute;
+    }
+    if (backendRoute != null && backendRoute.hasUsableGeometry) {
+      return backendRoute;
+    }
+    if (existingRoute != null && existingRoute.hasUsableGeometry) {
+      return existingRoute;
+    }
+    return initialRoute ?? backendRoute ?? existingRoute;
+  }
+
   Future<void> startJourney({
     required UserLocation origin,
     required JourneyDestination destination,
     String mode = 'destination',
+    RoutePlan? initialRoute,
   }) async {
     if (!origin.isValidCoordinate || !destination.location.isValidCoordinate) {
       state = state.copyWith(
@@ -337,6 +476,11 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       );
       return;
     }
+
+    final usableInitialRoute =
+        initialRoute != null && initialRoute.hasUsableGeometry
+        ? initialRoute
+        : null;
 
     state = state.copyWith(
       isLoading: true,
@@ -348,6 +492,7 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       currentStepIndex: 0,
       currentSpeedKmh: origin.reliableSpeedKmh,
       clearSpeed: origin.reliableSpeedKmh == null,
+      routePlan: usableInitialRoute,
     );
     try {
       final res = await _repository.startJourney(
@@ -359,14 +504,31 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
         mode: mode,
       );
       if (!mounted) return;
-      final effectiveRoute = res.route ?? state.routePlan;
+      final effectiveRoute = _selectEffectiveRoute(
+        initialRoute: initialRoute,
+        backendRoute: res.route,
+        existingRoute: state.routePlan,
+      );
+      final hasUsableEffective =
+          effectiveRoute != null && effectiveRoute.hasUsableGeometry;
+      final firstStepText =
+          hasUsableEffective && effectiveRoute.steps.isNotEmpty
+          ? ' ${effectiveRoute.steps.first.instruction}.'
+          : '';
+      final startEvent = hasUsableEffective
+          ? _emitEvent(
+              JourneyEventType.navigationStarted,
+              'Starting navigation to ${destination.name}, ${effectiveRoute.formattedDistance}, ${effectiveRoute.formattedDuration}.$firstStepText',
+            )
+          : null;
       state = _withInitialRouteMetrics(
         state.copyWith(
           journey: res.journey,
           isLoading: false,
-          limitedMode: res.limitedMode,
+          limitedMode: res.limitedMode && !hasUsableEffective,
           limitedReason: res.limitedReason,
-          clearLimitedReason: !res.limitedMode,
+          clearLimitedReason: !res.limitedMode || hasUsableEffective,
+          lastEvent: startEvent,
         ),
         effectiveRoute,
         speedKmh: origin.reliableSpeedKmh,
@@ -438,6 +600,7 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       );
       if (!mounted) return;
       final effectiveRoute = res.route ?? state.routePlan;
+      final origName = res.journey.originalDestination.name;
       state = _withInitialRouteMetrics(
         state.copyWith(
           journey: res.journey,
@@ -446,6 +609,11 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
           limitedMode: res.limitedMode,
           limitedReason: res.limitedReason,
           clearLimitedReason: !res.limitedMode,
+          lastEvent: _emitEvent(
+            JourneyEventType.stopAdded,
+            'Added ${place.name} as a stopover. Continuing to $origName afterward.',
+            refreshesCorridor: true,
+          ),
         ),
         effectiveRoute,
         speedKmh: currentLocation.reliableSpeedKmh,
@@ -462,13 +630,20 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
     }
   }
 
-  Future<void> completeStop(String stopId, UserLocation currentLocation) async {
+  Future<void> completeStop(
+    String stopId,
+    UserLocation currentLocation, {
+    bool autoTriggered = false,
+  }) async {
     final active = state.journey;
     if (active == null) return;
+    final stopName =
+        active.stops.where((s) => s.stopId == stopId).firstOrNull?.name ??
+        'stopover';
     state = state.copyWith(
       isRerouting: true,
       clearError: true,
-      clearArrivedStopNotice: true,
+      clearArrivedStopNotice: !autoTriggered,
     );
     try {
       final res = await _repository.completeStop(
@@ -481,6 +656,12 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       );
       if (!mounted) return;
       final effectiveRoute = res.route ?? state.routePlan;
+      final nextTargetName =
+          res.journey.activeTarget?.name ??
+          res.journey.originalDestination.name;
+      final announcement = autoTriggered
+          ? 'Reached stopover $stopName. Continuing navigation to $nextTargetName.'
+          : 'Completed stopover $stopName. Continuing to $nextTargetName.';
       state = _withInitialRouteMetrics(
         state.copyWith(
           journey: res.journey,
@@ -489,6 +670,17 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
           limitedMode: res.limitedMode,
           limitedReason: res.limitedReason,
           clearLimitedReason: !res.limitedMode,
+          arrivedStopNotice: autoTriggered
+              ? 'Reached $stopName · Continuing to $nextTargetName'
+              : null,
+          clearArrivedStopNotice: !autoTriggered,
+          lastEvent: _emitEvent(
+            autoTriggered
+                ? JourneyEventType.stopArrivedAutoContinued
+                : JourneyEventType.stopCompleted,
+            announcement,
+            refreshesCorridor: true,
+          ),
         ),
         effectiveRoute,
         speedKmh: currentLocation.reliableSpeedKmh,
@@ -502,6 +694,9 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
   Future<void> skipStop(String stopId, UserLocation currentLocation) async {
     final active = state.journey;
     if (active == null) return;
+    final stopName =
+        active.stops.where((s) => s.stopId == stopId).firstOrNull?.name ??
+        'stopover';
     state = state.copyWith(
       isRerouting: true,
       clearError: true,
@@ -518,6 +713,9 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       );
       if (!mounted) return;
       final effectiveRoute = res.route ?? state.routePlan;
+      final nextTargetName =
+          res.journey.activeTarget?.name ??
+          res.journey.originalDestination.name;
       state = _withInitialRouteMetrics(
         state.copyWith(
           journey: res.journey,
@@ -526,6 +724,59 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
           limitedMode: res.limitedMode,
           limitedReason: res.limitedReason,
           clearLimitedReason: !res.limitedMode,
+          lastEvent: _emitEvent(
+            JourneyEventType.stopSkipped,
+            'Skipped stopover $stopName. Continuing to $nextTargetName.',
+            refreshesCorridor: true,
+          ),
+        ),
+        effectiveRoute,
+        speedKmh: currentLocation.reliableSpeedKmh,
+      );
+    } on AppException catch (e) {
+      if (!mounted) return;
+      state = state.copyWith(isRerouting: false, errorMessage: e.userMessage);
+    }
+  }
+
+  Future<void> removeStop(String stopId, UserLocation currentLocation) async {
+    final active = state.journey;
+    if (active == null) return;
+    final stopName =
+        active.stops.where((s) => s.stopId == stopId).firstOrNull?.name ??
+        'stopover';
+    state = state.copyWith(
+      isRerouting: true,
+      clearError: true,
+      clearArrivedStopNotice: true,
+    );
+    try {
+      final res = await _repository.removeStop(
+        journeyId: active.journeyId,
+        stopId: stopId,
+        currentLocation: RoutePoint(
+          latitude: currentLocation.latitude,
+          longitude: currentLocation.longitude,
+        ),
+      );
+      if (!mounted) return;
+      final effectiveRoute = res.route ?? state.routePlan;
+      final nextTargetName =
+          res.journey.activeTarget?.name ??
+          res.journey.originalDestination.name;
+      state = _withInitialRouteMetrics(
+        state.copyWith(
+          journey: res.journey,
+          currentStepIndex: 0,
+          isRerouting: false,
+          limitedMode: res.limitedMode,
+          limitedReason: res.limitedReason,
+          clearLimitedReason: !res.limitedMode,
+          lastEvent: _emitEvent(
+            JourneyEventType.stopRemoved,
+            'Removed stopover $stopName. Continuing to $nextTargetName.',
+            refreshesCorridor: true,
+          ),
         ),
         effectiveRoute,
         speedKmh: currentLocation.reliableSpeedKmh,
@@ -547,18 +798,23 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       longitude: location.longitude,
     );
 
-    // 1. Check arrival proximity to active intermediate stop.
+    // 1. Check arrival proximity to active intermediate stop -> auto-complete
+    //    and automatically continue navigation toward next stop / original destination.
     String? arrivedNotice = state.arrivedStopNotice;
     if (active.hasIntermediateTarget && active.activeTarget != null) {
+      final activeStop = active.remainingStops.firstOrNull;
       final distToStop = haversineDistanceMeters(
         location.latitude,
         location.longitude,
         active.activeTarget!.location.latitude,
         active.activeTarget!.location.longitude,
       );
-      if (distToStop <= stopArrivalRadiusMeters) {
-        arrivedNotice =
-            'Arrived near ${active.activeTarget!.name}. Mark stop done to continue to ${active.originalDestination.name}.';
+      if (distToStop <= stopArrivalRadiusMeters &&
+          activeStop != null &&
+          !state.isRerouting &&
+          _autoCompletedStopIds.add(activeStop.stopId)) {
+        await completeStop(activeStop.stopId, location, autoTriggered: true);
+        return;
       }
     }
 
@@ -604,7 +860,17 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       final isOffRoute =
           metrics.distanceFromRouteMeters > offRouteThresholdMeters;
 
+      final (nextStepIdx, distToManeuver) = _computeStepProgress(
+        userPt,
+        route.validGeometryPoints,
+        route.steps,
+        metrics.projectedSegmentIndex,
+        state.currentStepIndex,
+      );
+
       state = state.copyWith(
+        currentStepIndex: nextStepIdx,
+        distanceToNextManeuverMeters: distToManeuver,
         remainingDistanceMeters: metrics.remainingDistanceMeters,
         remainingDurationSeconds: metrics.remainingDurationSeconds,
         estimatedArrivalTime: eta,
@@ -643,6 +909,9 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
       if (!mounted) return;
       // Rule 5: Preserve last valid route on failed/limited reroute!
       final effectiveRoute = res.route ?? state.routePlan;
+      final rerouteMsg = effectiveRoute != null
+          ? 'Route recalculated. ${effectiveRoute.formattedDistance} and ${effectiveRoute.formattedDuration} remaining.'
+          : 'Route recalculated.';
       state = _withInitialRouteMetrics(
         state.copyWith(
           journey: res.journey,
@@ -652,6 +921,13 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
           limitedMode: res.limitedMode,
           limitedReason: res.limitedReason,
           clearLimitedReason: !res.limitedMode,
+          lastEvent: res.route != null
+              ? _emitEvent(
+                  JourneyEventType.routeRecalculated,
+                  rerouteMsg,
+                  refreshesCorridor: true,
+                )
+              : state.lastEvent,
         ),
         effectiveRoute,
         speedKmh: state.currentSpeedKmh,
@@ -686,6 +962,7 @@ class JourneyNotifier extends StateNotifier<JourneyControllerState> {
 
   Future<void> clearJourney() async {
     final activeId = state.journey?.journeyId;
+    _autoCompletedStopIds.clear();
     state = const JourneyControllerState();
     if (activeId != null && activeId.isNotEmpty) {
       try {

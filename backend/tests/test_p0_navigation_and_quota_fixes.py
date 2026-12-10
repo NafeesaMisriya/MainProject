@@ -11,8 +11,11 @@ from app.core.cache import TTLCache
 from app.core.config import Settings
 from app.main import create_app
 from app.schemas.common import GeoPoint
+from app.schemas.route import RouteOptions
+from app.services.providers.geoapify_routing import GeoapifyRoutingProvider
+from app.services.providers.ors_routing import OpenRouteServiceRoutingProvider
 from app.services.providers.registry import ProviderRegistry
-from app.services.route_service import RouteDiscoveryService
+from app.services.route_service import RouteDiscoveryService, label_and_rank_alternatives
 from httpx import ASGITransport, AsyncClient
 from tests.test_account_auth import generate_test_rsa_cert, sign_firebase_jwt
 
@@ -255,4 +258,277 @@ async def test_geocoding_guest_isolation_and_authenticated_quota_identity(
     finally:
         await cert_client.aclose()
         await app.state.engine.dispose()
+
+
+async def test_ors_alternatives_avoid_features_extra_info_and_step_waypoints() -> None:
+    captured_body: dict = {}
+    ors_payload = {
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[76.62, 10.06], [76.70, 10.07], [76.80, 10.08]],
+                },
+                "properties": {
+                    "summary": {"distance": 22000.0, "duration": 1500.0},
+                    "extras": {
+                        "tollways": {"summary": [{"value": 1, "distance": 5000.0, "amount": 22.7}]},
+                        "waycategory": {"summary": [{"value": 1, "distance": 12000.0}]},
+                        "surface": {"summary": [{"value": 1, "amount": 100.0}]},
+                    },
+                    "segments": [
+                        {
+                            "steps": [
+                                {
+                                    "instruction": "Turn right onto NH 85",
+                                    "name": "NH 85",
+                                    "distance": 12000.0,
+                                    "duration": 800.0,
+                                    "type": 1,
+                                    "way_points": [0, 1],
+                                },
+                                {
+                                    "instruction": "Arrive at destination",
+                                    "name": "-",
+                                    "distance": 10000.0,
+                                    "duration": 700.0,
+                                    "type": 10,
+                                    "way_points": [1, 2],
+                                },
+                            ]
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[76.62, 10.06], [76.71, 10.09], [76.80, 10.08]],
+                },
+                "properties": {
+                    "summary": {"distance": 24000.0, "duration": 1700.0},
+                    "extras": {
+                        "tollways": {"summary": [{"value": 0, "distance": 24000.0}]},
+                    },
+                    "segments": [
+                        {
+                            "steps": [
+                                {
+                                    "instruction": "Continue straight on Bypass",
+                                    "name": "Bypass",
+                                    "distance": 24000.0,
+                                    "duration": 1700.0,
+                                    "type": 6,
+                                    "way_points": [0, 2],
+                                }
+                            ]
+                        }
+                    ],
+                },
+            },
+        ]
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        captured_body.update(_json.loads(request.content.decode()))
+        return httpx.Response(200, json=ors_payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = OpenRouteServiceRoutingProvider(api_key="test-ors", http_client=client)
+        routes = await provider.compute_routes(
+            origin=GeoPoint(latitude=10.06, longitude=76.62),
+            destination=GeoPoint(latitude=10.08, longitude=76.80),
+            options=RouteOptions(
+                preference="easiest",
+                avoid_tolls=True,
+                avoid_highways=True,
+                include_alternatives=True,
+            ),
+        )
+
+    assert captured_body["preference"] == "recommended"
+    assert captured_body["options"]["avoid_features"] == ["tollways", "highways"]
+    assert captured_body["alternative_routes"]["target_count"] == 3
+    assert "tollways" in captured_body["extra_info"]
+    assert len(routes) == 2
+    assert routes[0].has_tolls is True
+    assert routes[0].has_highways is True
+    assert routes[0].steps[0].start_point_index == 0
+    assert routes[0].steps[0].end_point_index == 1
+    assert routes[0].steps[0].road_name == "NH 85"
+    assert routes[0].traffic_data_source == "static_estimate"
+    assert routes[1].has_tolls is False
+
+    # Honest easiest-route ranking: slower route with fewer turns is selected for "easiest"
+    # and MUST NOT be falsely labelled "Fastest"!
+    ranked = label_and_rank_alternatives(routes, preference="easiest")
+    assert ranked[0].route_id == "ors-1"
+    assert "Easiest" in ranked[0].label
+    assert "Fastest" not in ranked[0].label
+
+
+async def test_route_alternatives_endpoint_and_geoapify_fallback(
+    tmp_path: Path, make_test_settings
+) -> None:
+    db_file = tmp_path / "p0_alternatives.db"
+    _migrate_temp_db(db_file)
+    settings = make_test_settings(
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        routing_provider="local_fixture",
+    )
+    app = create_app(settings_override=settings)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            resp = await client.post(
+                "/api/v1/routes/alternatives",
+                json={
+                    "origin": {"latitude": 10.06, "longitude": 76.62},
+                    "destination": {"latitude": 10.09, "longitude": 77.06},
+                    "options": {
+                        "preference": "easiest",
+                        "avoid_tolls": True,
+                        "include_alternatives": True,
+                    },
+                },
+                headers={"X-RouteWise-Client-Id": "alt-guest-1"},
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["limited_mode"] is False
+            assert data["selected_route"] is not None
+            assert len(data["alternatives"]) == 2
+            assert "Easiest" in data["selected_route"]["label"]
+    finally:
+        await app.state.engine.dispose()
+
+    # Verify GeoapifyRoutingProvider parses MultiLineString + less_maneuvers + approximated traffic
+    geo_payload = {
+        "features": [
+            {
+                "geometry": {
+                    "type": "MultiLineString",
+                    "coordinates": [[[76.62, 10.06], [76.80, 10.08]]],
+                },
+                "properties": {
+                    "distance": 21000.0,
+                    "time": 1600.0,
+                    "toll": False,
+                    "legs": [
+                        {
+                            "steps": [
+                                {
+                                    "distance": 21000.0,
+                                    "time": 1600.0,
+                                    "from_index": 0,
+                                    "to_index": 1,
+                                    "instruction": {
+                                        "text": "Drive east on NH 85",
+                                        "type": "Straight",
+                                    },
+                                }
+                            ]
+                        }
+                    ],
+                },
+            }
+        ]
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=geo_payload))
+    ) as client:
+        geo = GeoapifyRoutingProvider(api_key="test-geo", http_client=client)
+        plan = await geo.compute_route(
+            origin=GeoPoint(latitude=10.06, longitude=76.62),
+            destination=GeoPoint(latitude=10.08, longitude=76.80),
+            options=RouteOptions(preference="easiest", avoid_tolls=True),
+        )
+    assert plan.provider == "geoapify"
+    assert plan.traffic_data_source == "approximated"
+    assert plan.has_tolls is False
+    assert plan.steps[0].start_point_index == 0
+    assert plan.steps[0].end_point_index == 1
+
+
+async def test_remove_stop_enforces_ownership_preserves_original_destination(
+    tmp_path: Path, make_test_settings
+) -> None:
+    db_file = tmp_path / "p0_remove_stop.db"
+    _migrate_temp_db(db_file)
+    settings = make_test_settings(
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        routing_provider="local_fixture",
+    )
+    app = create_app(settings_override=settings)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            owner = {"X-RouteWise-Client-Id": "stop-owner"}
+            intruder = {"X-RouteWise-Client-Id": "stop-intruder"}
+            origin = {"latitude": 10.06, "longitude": 76.62}
+            munnar = {
+                "place_id": "dest:munnar",
+                "name": "Munnar",
+                "location": {"latitude": 10.09, "longitude": 77.06},
+            }
+
+            start = await client.post(
+                "/api/v1/journeys",
+                json={"origin": origin, "destination": munnar},
+                headers=owner,
+            )
+            assert start.status_code == 201
+            jid = start.json()["journey"]["journey_id"]
+
+            added = await client.post(
+                f"/api/v1/journeys/{jid}/stops",
+                json={
+                    "place_id": "stop:cafe",
+                    "name": "Highway Cafe",
+                    "location": {"latitude": 10.075, "longitude": 76.80},
+                    "current_location": origin,
+                },
+                headers=owner,
+            )
+            assert added.status_code == 200
+            stop_id = added.json()["journey"]["stops"][0]["stop_id"]
+
+            # Intruder cannot remove owner's stop
+            blocked = await client.delete(
+                f"/api/v1/journeys/{jid}/stops/{stop_id}",
+                params={"lat": 10.06, "lng": 76.62},
+                headers=intruder,
+            )
+            assert blocked.status_code == 404
+
+            # Owner removes stop -> original destination preserved & active_target restored
+            removed = await client.delete(
+                f"/api/v1/journeys/{jid}/stops/{stop_id}",
+                params={"lat": 10.06, "lng": 76.62},
+                headers=owner,
+            )
+            assert removed.status_code == 200
+            body = removed.json()
+            assert body["journey"]["stops"] == []
+            assert body["journey"]["original_destination"]["place_id"] == "dest:munnar"
+            assert body["journey"]["active_target"]["place_id"] == "dest:munnar"
+            assert body["route"] is not None
+    finally:
+        await app.state.engine.dispose()
+
+
+def test_ors_directions_base_url_uses_migrated_heigit_host() -> None:
+    from app.services.providers.ors_routing import ORS_DIRECTIONS_BASE_URL
+
+    assert ORS_DIRECTIONS_BASE_URL == (
+        "https://api.heigit.org/openrouteservice/v2/directions"
+    )
+    assert "api.openrouteservice.org" not in ORS_DIRECTIONS_BASE_URL
+
 

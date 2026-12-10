@@ -3,24 +3,80 @@ import 'package:material_ui/material_ui.dart';
 import 'package:routewise/data/models/route_models.dart';
 import 'package:routewise/features/journey/providers/journey_provider.dart';
 
-/// Top advisory guidance & intermediate-stop management banner (Rules 5 & 11).
+/// Maps ORS numeric maneuver codes and Geoapify string maneuver types to Material icons.
+IconData maneuverIconForType(String? maneuverType) {
+  final raw = (maneuverType ?? '').trim().toLowerCase();
+  switch (raw) {
+    case '0':
+    case 'left':
+    case 'turnleft':
+      return Icons.turn_left;
+    case '1':
+    case 'right':
+    case 'turnright':
+      return Icons.turn_right;
+    case '2':
+    case 'sharpleft':
+      return Icons.turn_sharp_left;
+    case '3':
+    case 'sharpright':
+      return Icons.turn_sharp_right;
+    case '4':
+    case 'slightleft':
+      return Icons.turn_slight_left;
+    case '5':
+    case 'slightright':
+      return Icons.turn_slight_right;
+    case '6':
+    case 'straight':
+    case 'continue':
+      return Icons.straight;
+    case '7':
+    case '8':
+    case 'roundabout':
+      return Icons.roundabout_left;
+    case '9':
+    case 'uturn':
+      return Icons.u_turn_left;
+    case '10':
+    case 'arrive':
+    case 'destination':
+      return Icons.flag;
+    default:
+      return Icons.navigation_outlined;
+  }
+}
+
+/// Top advisory guidance, route-alternative selector & intermediate-stop banner (Rules 5 & 11).
 class JourneyGuidanceBanner extends StatelessWidget {
   const JourneyGuidanceBanner({
     super.key,
     required this.journeyState,
     this.fallbackRoute,
+    this.alternatives = const [],
+    this.routeOptions = const RouteOptionsModel(),
+    this.isLoadingAlternatives = false,
+    this.onSelectAlternative,
+    this.onChangeRouteOptions,
     this.onRetryRoute,
     required this.onCompleteStop,
     required this.onSkipStop,
+    this.onRemoveStop,
     required this.onOpenInGoogleMaps,
     required this.onRequestClearDestination,
   });
 
   final JourneyControllerState journeyState;
   final RoutePlan? fallbackRoute;
+  final List<RoutePlan> alternatives;
+  final RouteOptionsModel routeOptions;
+  final bool isLoadingAlternatives;
+  final void Function(RoutePlan route)? onSelectAlternative;
+  final void Function(RouteOptionsModel options)? onChangeRouteOptions;
   final VoidCallback? onRetryRoute;
   final void Function(String stopId) onCompleteStop;
   final void Function(String stopId) onSkipStop;
+  final void Function(String stopId)? onRemoveStop;
   final VoidCallback onOpenInGoogleMaps;
   final VoidCallback onRequestClearDestination;
 
@@ -60,22 +116,31 @@ class JourneyGuidanceBanner extends StatelessWidget {
         journeyState.remainingDurationSeconds ?? route?.durationSeconds;
     final eta = journeyState.estimatedArrivalTime;
     final speedKmh = journeyState.currentSpeedKmh;
+    final nextTurnDist = journeyState.distanceToNextManeuverMeters;
+
+    String distanceLabel = '';
+    if (route != null) {
+      if (remDist != null && journeyState.progressFraction > 0.02) {
+        distanceLabel =
+            '${formatDistanceMeters(remDist)} left of ${route.formattedDistance}';
+      } else {
+        distanceLabel = route.formattedDistance;
+      }
+    }
 
     String routeSummary;
     if (journeyState.destinationReached) {
       routeSummary = 'Destination reached';
     } else if (route != null) {
       final parts = <String>[
-        if (remDist != null)
-          formatDistanceMeters(remDist)
-        else
-          route.formattedDistance,
+        distanceLabel,
         if (remDur != null)
           formatDurationSeconds(remDur)
         else
           route.formattedDuration,
         if (eta != null) _formatEta(eta),
         if (speedKmh != null) '${speedKmh.round()} km/h',
+        route.trafficSourceLabel,
       ];
       routeSummary = parts.join(' · ');
     } else if (journeyState.isLoading || journeyState.isRerouting) {
@@ -83,6 +148,12 @@ class JourneyGuidanceBanner extends StatelessWidget {
     } else {
       routeSummary = _unavailableReasonText();
     }
+
+    final maneuverLine = (step != null && !journeyState.destinationReached)
+        ? (nextTurnDist != null && nextTurnDist > 0
+              ? 'In ${formatDistanceMeters(nextTurnDist)} · ${step.instruction}'
+              : step.instruction)
+        : null;
 
     return Material(
       key: const Key('journey_guidance_banner'),
@@ -100,8 +171,9 @@ class JourneyGuidanceBanner extends StatelessWidget {
                 Icon(
                   journeyState.destinationReached
                       ? Icons.flag
-                      : Icons.navigation_outlined,
-                  size: 20,
+                      : maneuverIconForType(step?.maneuverType),
+                  key: const Key('journey_maneuver_icon'),
+                  size: 22,
                   color: theme.colorScheme.onPrimaryContainer,
                 ),
                 const SizedBox(width: 8),
@@ -154,12 +226,21 @@ class JourneyGuidanceBanner extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
+                      if (maneuverLine != null)
+                        Text(
+                          maneuverLine,
+                          key: const Key('journey_next_maneuver_text'),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onPrimaryContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       Text(
-                        step != null && !journeyState.destinationReached
-                            ? '${step.instruction} · $routeSummary'
-                            : routeSummary,
+                        routeSummary,
                         key: const Key('journey_route_summary_text'),
-                        style: theme.textTheme.bodySmall?.copyWith(
+                        style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.onPrimaryContainer,
                         ),
                         maxLines: 2,
@@ -190,6 +271,81 @@ class JourneyGuidanceBanner extends StatelessWidget {
                   backgroundColor: theme.colorScheme.surface.withValues(
                     alpha: 0.45,
                   ),
+                ),
+              ),
+            ],
+            if (onChangeRouteOptions != null &&
+                !journeyState.destinationReached) ...[
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 30,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final pref in const [
+                      ('fastest', 'Fastest'),
+                      ('shortest', 'Shortest'),
+                      ('easiest', 'Easiest'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          key: Key('route_pref_${pref.$1}'),
+                          label: Text(pref.$2),
+                          visualDensity: VisualDensity.compact,
+                          selected: routeOptions.preference == pref.$1,
+                          onSelected: (_) => onChangeRouteOptions!(
+                            routeOptions.copyWith(preference: pref.$1),
+                          ),
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: FilterChip(
+                        key: const Key('route_avoid_tolls_chip'),
+                        label: const Text('No tolls'),
+                        visualDensity: VisualDensity.compact,
+                        selected: routeOptions.avoidTolls,
+                        onSelected: (v) => onChangeRouteOptions!(
+                          routeOptions.copyWith(avoidTolls: v),
+                        ),
+                      ),
+                    ),
+                    FilterChip(
+                      key: const Key('route_avoid_highways_chip'),
+                      label: const Text('No highways'),
+                      visualDensity: VisualDensity.compact,
+                      selected: routeOptions.avoidHighways,
+                      onSelected: (v) => onChangeRouteOptions!(
+                        routeOptions.copyWith(avoidHighways: v),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (alternatives.length > 1 && onSelectAlternative != null) ...[
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 34,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: alternatives.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (context, idx) {
+                    final alt = alternatives[idx];
+                    final isSelected = route?.routeId == alt.routeId;
+                    return ChoiceChip(
+                      key: Key('route_alt_${alt.routeId}'),
+                      selected: isSelected,
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        '${alt.label} · ${alt.formattedDuration} · ${alt.formattedDistance}'
+                        '${alt.hasTolls == true ? ' · Tolls' : ''}',
+                      ),
+                      onSelected: (_) => onSelectAlternative!(alt),
+                    );
+                  },
                 ),
               ),
             ],
@@ -249,6 +405,18 @@ class JourneyGuidanceBanner extends StatelessWidget {
                             icon: const Icon(Icons.skip_next, size: 16),
                             onPressed: () => onSkipStop(stop.stopId),
                           ),
+                          if (onRemoveStop != null)
+                            IconButton(
+                              key: Key('remove_stop_${stop.stopId}'),
+                              tooltip: 'Remove stop',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              icon: const Icon(Icons.delete_outline, size: 16),
+                              onPressed: () => onRemoveStop!(stop.stopId),
+                            ),
                         ],
                       ),
                     );
@@ -279,20 +447,22 @@ class JourneyGuidanceBanner extends StatelessWidget {
                     icon: const Icon(Icons.refresh, size: 14),
                     label: const Text('Retry route'),
                   ),
-                OutlinedButton.icon(
+                TextButton.icon(
                   key: const Key('open_leg_in_google_maps_button'),
-                  style: OutlinedButton.styleFrom(
+                  style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
+                      horizontal: 8,
+                      vertical: 2,
                     ),
                   ),
                   onPressed: onOpenInGoogleMaps,
                   icon: const Icon(Icons.open_in_new, size: 14),
-                  label: const Text('Open leg in Google Maps'),
+                  label: const Text('External Maps fallback'),
                 ),
-                if (journeyState.isRerouting || journeyState.isLoading)
+                if (journeyState.isRerouting ||
+                    journeyState.isLoading ||
+                    isLoadingAlternatives)
                   const SizedBox(
                     width: 14,
                     height: 14,

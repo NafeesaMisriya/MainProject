@@ -2,7 +2,7 @@
 
 from app.schemas.common import GeoPoint
 from app.schemas.place import CanonicalPlace, GeocodeCandidate
-from app.schemas.route import RoutePlan, RouteStep
+from app.schemas.route import RouteOptions, RoutePlan, RouteStep
 from app.services.providers.base import (
     GeocodingProvider,
     PlacesProvider,
@@ -110,6 +110,7 @@ class LocalFixtureRoutingProvider(RoutingProvider):
         destination: GeoPoint,
         intermediates: list[GeoPoint] | None = None,
         profile: str = "driving-car",
+        options: RouteOptions | None = None,
     ) -> RoutePlan:
         waypoints = [origin, *(intermediates or []), destination]
         total_dist = sum(
@@ -118,6 +119,8 @@ class LocalFixtureRoutingProvider(RoutingProvider):
         )
         duration = round(total_dist / 12.0, 1)
         return RoutePlan(
+            route_id="fixture-0",
+            label="Fastest",
             provider=self.name,
             geometry_points=waypoints,
             distance_meters=round(total_dist, 1),
@@ -127,12 +130,83 @@ class LocalFixtureRoutingProvider(RoutingProvider):
                     instruction="Head toward destination (synthetic test step)",
                     distance_meters=round(total_dist, 1),
                     duration_seconds=duration,
-                    maneuver_type="depart",
+                    maneuver_type="11",
+                    start_point_index=0,
+                    end_point_index=max(0, len(waypoints) - 1),
                 )
             ],
+            has_tolls=False,
+            has_highways=True,
+            maneuver_count=1,
+            complexity_score=0.5,
+            traffic_data_source="static_estimate",
             attribution=self.attribution,
             is_advisory=True,
         )
+
+    async def compute_routes(
+        self,
+        origin: GeoPoint,
+        destination: GeoPoint,
+        intermediates: list[GeoPoint] | None = None,
+        profile: str = "driving-car",
+        options: RouteOptions | None = None,
+    ) -> list[RoutePlan]:
+        primary = await self.compute_route(
+            origin=origin,
+            destination=destination,
+            intermediates=intermediates,
+            profile=profile,
+            options=options,
+        )
+        if options is None or not options.include_alternatives or intermediates:
+            return [primary]
+
+        # Build a deterministic secondary synthetic alternative for tests
+        mid = GeoPoint(
+            latitude=(origin.latitude + destination.latitude) / 2.0 + 0.015,
+            longitude=(origin.longitude + destination.longitude) / 2.0 - 0.01,
+        )
+        alt_points = [origin, mid, destination]
+        alt_dist = round(
+            haversine_meters(origin, mid) + haversine_meters(mid, destination), 1
+        )
+        alt_dur = round(alt_dist / 11.0, 1)
+        alt = RoutePlan(
+            route_id="fixture-1",
+            label="Alternative 1",
+            provider=self.name,
+            geometry_points=alt_points,
+            distance_meters=alt_dist,
+            duration_seconds=alt_dur,
+            steps=[
+                RouteStep(
+                    instruction="Take scenic bypass road",
+                    distance_meters=round(alt_dist * 0.5, 1),
+                    duration_seconds=round(alt_dur * 0.5, 1),
+                    maneuver_type="1",
+                    road_name="Bypass Road",
+                    start_point_index=0,
+                    end_point_index=1,
+                ),
+                RouteStep(
+                    instruction="Arrive at destination",
+                    distance_meters=round(alt_dist * 0.5, 1),
+                    duration_seconds=round(alt_dur * 0.5, 1),
+                    maneuver_type="10",
+                    start_point_index=1,
+                    end_point_index=2,
+                ),
+            ],
+            has_tolls=False,
+            has_highways=False,
+            maneuver_count=2,
+            complexity_score=0.35,
+            traffic_data_source="static_estimate",
+            attribution=self.attribution,
+            is_advisory=True,
+        )
+        return [primary, alt]
 
 
 class LocalFixtureGeocodingProvider(GeocodingProvider):

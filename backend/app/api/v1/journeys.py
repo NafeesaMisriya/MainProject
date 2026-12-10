@@ -2,12 +2,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Header, HTTPException, Request, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from app.core.auth import AuthPrincipal, resolve_principal
 from app.core.budget import resolve_debug_quota_override
 from app.models.user import User
+from app.schemas.common import GeoPoint
 from app.schemas.journey import (
     AddStopRequest,
     JourneyResponse,
@@ -199,6 +200,45 @@ async def skip_stop(
                 stop_id=stop_id,
                 new_status="skipped",
                 current_location=payload.current_location,
+                owner_user_id=user.id if user is not None else None,
+                user_id=principal.user_key,
+                user_tier=principal.tier,
+                debug_override=_debug_override(
+                    request, x_routewise_debug_quota_override
+                ),
+            )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/{journey_id}/stops/{stop_id}", response_model=JourneyResponse)
+async def remove_stop(
+    journey_id: str,
+    stop_id: str,
+    request: Request,
+    lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+    lng: float | None = Query(default=None, ge=-180.0, le=180.0),
+    authorization: AuthHeader = None,
+    x_routewise_client_id: ClientIdHeader = None,
+    x_routewise_debug_quota_override: DebugOverrideHeader = None,
+) -> JourneyResponse:
+    principal = await resolve_principal(
+        request, authorization=authorization, client_id=x_routewise_client_id
+    )
+    service = _get_service(request)
+    current_loc = (
+        GeoPoint(latitude=lat, longitude=lng)
+        if lat is not None and lng is not None
+        else None
+    )
+    try:
+        async with request.app.state.session_factory() as session:
+            user = await _get_user(session, principal)
+            return await service.remove_stop(
+                session=session,
+                journey_id=journey_id,
+                stop_id=stop_id,
+                current_location=current_loc,
                 owner_user_id=user.id if user is not None else None,
                 user_id=principal.user_key,
                 user_tier=principal.tier,

@@ -167,6 +167,19 @@ class FakeJourneyRepository extends JourneyRepository {
   }
 
   @override
+  Future<JourneyResponse> removeStop({
+    required String journeyId,
+    required String stopId,
+    required RoutePoint currentLocation,
+  }) async {
+    _stops.removeWhere((s) => s.stopId == stopId);
+    return JourneyResponse(
+      journey: _buildState(),
+      route: _buildRoute(currentLocation),
+    );
+  }
+
+  @override
   Future<JourneyResponse> reroute({
     required String journeyId,
     required RoutePoint currentLocation,
@@ -279,4 +292,241 @@ void main() {
     expect(notifier.state.routePlan, isNotNull);
     expect(notifier.state.routePlan!.distanceMeters, 42000.0);
   });
+
+  test('Start Navigation preserves user-selected Shortest and Alternative preview routes, and falls back when initialRoute is null or unusable', () async {
+    final repo = FakeJourneyRepository();
+    final handoff = FakeNavigationHandoffService();
+    final notifier = JourneyNotifier(repo, handoff);
+    addTearDown(notifier.dispose);
+
+    final origin = UserLocation(
+      latitude: 10.06,
+      longitude: 76.62,
+      accuracyMeters: 10.0,
+      timestamp: DateTime.now(),
+    );
+    const munnar = JourneyDestination(
+      placeId: 'dest:munnar',
+      name: 'Munnar Town',
+      location: RoutePoint(latitude: 10.09, longitude: 77.06),
+    );
+
+    // 1. Selecting Shortest in Route Preview is preserved over backend default (42000 m)
+    const shortestRoute = RoutePlan(
+      routeId: 'ors-shortest',
+      label: 'Shortest',
+      provider: 'ors',
+      geometryPoints: [
+        RoutePoint(latitude: 10.06, longitude: 76.62),
+        RoutePoint(latitude: 10.075, longitude: 76.84),
+        RoutePoint(latitude: 10.09, longitude: 77.06),
+      ],
+      distanceMeters: 37200.0,
+      durationSeconds: 3900.0,
+      steps: [
+        RouteStep(
+          instruction: 'Take the mountain shortcut road',
+          distanceMeters: 37200.0,
+          durationSeconds: 3900.0,
+          startPointIndex: 0,
+          endPointIndex: 2,
+        ),
+      ],
+      hasTolls: false,
+      attribution: '© openrouteservice by HeiGIT',
+    );
+    await notifier.startJourney(
+      origin: origin,
+      destination: munnar,
+      initialRoute: shortestRoute,
+    );
+    expect(notifier.state.routePlan?.routeId, 'ors-shortest');
+    expect(notifier.state.routePlan?.label, 'Shortest');
+    expect(notifier.state.routePlan?.distanceMeters, 37200.0);
+    expect(notifier.state.routePlan?.durationSeconds, 3900.0);
+    expect(notifier.state.remainingDistanceMeters, 37200.0);
+    expect(notifier.state.remainingDurationSeconds, 3900.0);
+    expect(
+      notifier.state.currentStep?.instruction,
+      'Take the mountain shortcut road',
+    );
+    expect(notifier.state.routePlan?.hasTolls, isFalse);
+
+    // 2. Selecting Alternative 2 preserves that exact alternative route
+    const alt2Route = RoutePlan(
+      routeId: 'ors-alt-2',
+      label: 'Alternative 2',
+      provider: 'ors',
+      geometryPoints: [
+        RoutePoint(latitude: 10.06, longitude: 76.62),
+        RoutePoint(latitude: 10.08, longitude: 76.90),
+        RoutePoint(latitude: 10.09, longitude: 77.06),
+      ],
+      distanceMeters: 44800.0,
+      durationSeconds: 3450.0,
+      steps: [
+        RouteStep(
+          instruction: 'Follow bypass eastbound',
+          distanceMeters: 44800.0,
+          durationSeconds: 3450.0,
+          startPointIndex: 0,
+          endPointIndex: 2,
+        ),
+      ],
+      attribution: '© openrouteservice by HeiGIT',
+    );
+    await notifier.startJourney(
+      origin: origin,
+      destination: munnar,
+      initialRoute: alt2Route,
+    );
+    expect(notifier.state.routePlan?.routeId, 'ors-alt-2');
+    expect(notifier.state.routePlan?.label, 'Alternative 2');
+    expect(notifier.state.routePlan?.distanceMeters, 44800.0);
+    expect(notifier.state.currentStep?.instruction, 'Follow bypass eastbound');
+
+    // 3. Unusable initialRoute (no geometry points) falls back to backend route (42000 m)
+    const unusableRoute = RoutePlan(
+      routeId: 'bad-empty',
+      label: 'Broken',
+      provider: 'ors',
+      geometryPoints: [],
+      distanceMeters: 100.0,
+      durationSeconds: 10.0,
+      steps: [],
+      attribution: '',
+    );
+    await notifier.startJourney(
+      origin: origin,
+      destination: munnar,
+      initialRoute: unusableRoute,
+    );
+    expect(notifier.state.routePlan?.distanceMeters, 42000.0);
+    expect(notifier.state.routePlan?.hasUsableGeometry, isTrue);
+
+    // 4. Null initialRoute preserves normal backend startup behavior
+    await notifier.startJourney(origin: origin, destination: munnar);
+    expect(notifier.state.routePlan?.distanceMeters, 42000.0);
+    expect(notifier.state.isActive, isTrue);
+  });
+
+  test(
+    'Start Navigation preserves user-selected Shortest and Alternative preview routes, and falls back when initialRoute is null or unusable',
+    () async {
+      final repo = FakeJourneyRepository();
+      final handoff = FakeNavigationHandoffService();
+      final notifier = JourneyNotifier(repo, handoff);
+      addTearDown(notifier.dispose);
+
+      final origin = UserLocation(
+        latitude: 10.06,
+        longitude: 76.62,
+        accuracyMeters: 10.0,
+        timestamp: DateTime.now(),
+      );
+      const munnar = JourneyDestination(
+        placeId: 'dest:munnar',
+        name: 'Munnar Town',
+        location: RoutePoint(latitude: 10.09, longitude: 77.06),
+      );
+
+      // 1. Selecting Shortest in Route Preview is preserved over backend default (42000 m)
+      const shortestRoute = RoutePlan(
+        routeId: 'ors-shortest',
+        label: 'Shortest',
+        provider: 'ors',
+        geometryPoints: [
+          RoutePoint(latitude: 10.06, longitude: 76.62),
+          RoutePoint(latitude: 10.075, longitude: 76.84),
+          RoutePoint(latitude: 10.09, longitude: 77.06),
+        ],
+        distanceMeters: 37200.0,
+        durationSeconds: 3900.0,
+        steps: [
+          RouteStep(
+            instruction: 'Take the mountain shortcut road',
+            distanceMeters: 37200.0,
+            durationSeconds: 3900.0,
+            startPointIndex: 0,
+            endPointIndex: 2,
+          ),
+        ],
+        hasTolls: false,
+        attribution: '© openrouteservice by HeiGIT',
+      );
+      await notifier.startJourney(
+        origin: origin,
+        destination: munnar,
+        initialRoute: shortestRoute,
+      );
+      expect(notifier.state.routePlan?.routeId, 'ors-shortest');
+      expect(notifier.state.routePlan?.label, 'Shortest');
+      expect(notifier.state.routePlan?.distanceMeters, 37200.0);
+      expect(notifier.state.routePlan?.durationSeconds, 3900.0);
+      expect(notifier.state.remainingDistanceMeters, 37200.0);
+      expect(notifier.state.remainingDurationSeconds, 3900.0);
+      expect(
+        notifier.state.currentStep?.instruction,
+        'Take the mountain shortcut road',
+      );
+      expect(notifier.state.routePlan?.hasTolls, isFalse);
+
+      // 2. Selecting Alternative 2 preserves that exact alternative route
+      const alt2Route = RoutePlan(
+        routeId: 'ors-alt-2',
+        label: 'Alternative 2',
+        provider: 'ors',
+        geometryPoints: [
+          RoutePoint(latitude: 10.06, longitude: 76.62),
+          RoutePoint(latitude: 10.08, longitude: 76.90),
+          RoutePoint(latitude: 10.09, longitude: 77.06),
+        ],
+        distanceMeters: 44800.0,
+        durationSeconds: 3450.0,
+        steps: [
+          RouteStep(
+            instruction: 'Follow bypass eastbound',
+            distanceMeters: 44800.0,
+            durationSeconds: 3450.0,
+            startPointIndex: 0,
+            endPointIndex: 2,
+          ),
+        ],
+        attribution: '© openrouteservice by HeiGIT',
+      );
+      await notifier.startJourney(
+        origin: origin,
+        destination: munnar,
+        initialRoute: alt2Route,
+      );
+      expect(notifier.state.routePlan?.routeId, 'ors-alt-2');
+      expect(notifier.state.routePlan?.label, 'Alternative 2');
+      expect(notifier.state.routePlan?.distanceMeters, 44800.0);
+      expect(notifier.state.currentStep?.instruction, 'Follow bypass eastbound');
+
+      // 3. Unusable initialRoute (no geometry points) falls back to backend route (42000 m)
+      const unusableRoute = RoutePlan(
+        routeId: 'bad-empty',
+        label: 'Broken',
+        provider: 'ors',
+        geometryPoints: [],
+        distanceMeters: 100.0,
+        durationSeconds: 10.0,
+        steps: [],
+        attribution: '',
+      );
+      await notifier.startJourney(
+        origin: origin,
+        destination: munnar,
+        initialRoute: unusableRoute,
+      );
+      expect(notifier.state.routePlan?.distanceMeters, 42000.0);
+      expect(notifier.state.routePlan?.hasUsableGeometry, isTrue);
+
+      // 4. Null initialRoute preserves normal backend startup behavior
+      await notifier.startJourney(origin: origin, destination: munnar);
+      expect(notifier.state.routePlan?.distanceMeters, 42000.0);
+      expect(notifier.state.isActive, isTrue);
+    },
+  );
 }

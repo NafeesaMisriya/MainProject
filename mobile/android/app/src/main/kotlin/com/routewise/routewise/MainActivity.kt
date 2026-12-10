@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -36,6 +37,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private var ttsInitializing: Boolean = false
     private var ttsReady: Boolean = false
     private var pendingSpeechText: String? = null
+    private val ttsLock = Any()
+    private var activeUtteranceId: String? = null
     private var pendingStartListenResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -78,8 +81,13 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                 "startListening" -> handleStartListening(result)
                 "stopListening" -> {
                     runOnUiThread {
-                        isListeningActive = false
-                        speechRecognizer?.stopListening()
+                        releaseSpeechRecognizer(notifyStopped = false)
+                    }
+                    result.success(true)
+                }
+                "cancelListening" -> {
+                    runOnUiThread {
+                        releaseSpeechRecognizer(notifyStopped = true)
                     }
                     result.success(true)
                 }
@@ -88,8 +96,7 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                     when {
                         text.isBlank() -> result.success(false)
                         ttsReady -> {
-                            speakNow(text)
-                            result.success(true)
+                            result.success(speakNow(text))
                         }
                         ttsInitializing -> {
                             // Queue latest speech until TextToSpeech.onInit finishes.
@@ -101,6 +108,9 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                 }
                 "stopSpeaking" -> {
                     pendingSpeechText = null
+                    synchronized(ttsLock) {
+                        activeUtteranceId = null
+                    }
                     tts?.stop()
                     runOnUiThread {
                         voiceChannel?.invokeMethod("onTtsCompleted", null)
@@ -115,9 +125,34 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun speakNow(text: String) {
+    private fun notifyUtteranceFinished(utteranceId: String?) {
+        val shouldNotify = synchronized(ttsLock) {
+            if (utteranceId == null || activeUtteranceId != utteranceId) {
+                false
+            } else {
+                activeUtteranceId = null
+                true
+            }
+        }
+        if (shouldNotify) {
+            runOnUiThread {
+                voiceChannel?.invokeMethod("onTtsCompleted", null)
+            }
+        }
+    }
+
+    private fun speakNow(text: String): Boolean {
         val utteranceId = UUID.randomUUID().toString()
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        synchronized(ttsLock) {
+            activeUtteranceId = utteranceId
+        }
+        val status = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            ?: TextToSpeech.ERROR
+        if (status == TextToSpeech.ERROR) {
+            notifyUtteranceFinished(utteranceId)
+            return false
+        }
+        return true
     }
 
     override fun onInit(status: Int) {
@@ -151,24 +186,40 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             return
         }
 
+        tts?.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        )
+
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                runOnUiThread {
-                    voiceChannel?.invokeMethod("onTtsStarted", null)
+                val isCurrent = synchronized(ttsLock) {
+                    utteranceId != null && activeUtteranceId == utteranceId
+                }
+                if (isCurrent) {
+                    runOnUiThread {
+                        voiceChannel?.invokeMethod("onTtsStarted", null)
+                    }
                 }
             }
 
             override fun onDone(utteranceId: String?) {
-                runOnUiThread {
-                    voiceChannel?.invokeMethod("onTtsCompleted", null)
-                }
+                notifyUtteranceFinished(utteranceId)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                runOnUiThread {
-                    voiceChannel?.invokeMethod("onTtsCompleted", null)
-                }
+                notifyUtteranceFinished(utteranceId)
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                notifyUtteranceFinished(utteranceId)
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                notifyUtteranceFinished(utteranceId)
             }
         })
         ttsReady = true
@@ -245,6 +296,17 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun releaseSpeechRecognizer(notifyStopped: Boolean) {
+        val hadActive = isListeningActive || speechRecognizer != null
+        isListeningActive = false
+        speechRecognizer?.cancel()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        if (notifyStopped && hadActive) {
+            voiceChannel?.invokeMethod("onSttStopped", null)
+        }
+    }
+
     private fun startNativeSpeechRecognition(result: MethodChannel.Result) {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             result.success(
@@ -257,22 +319,59 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             return
         }
         runOnUiThread {
-            speechRecognizer?.destroy()
+            // Stop active TTS before opening the microphone so playback is never captured as speech.
+            pendingSpeechText = null
+            synchronized(ttsLock) {
+                activeUtteranceId = null
+            }
+            tts?.stop()
+            voiceChannel?.invokeMethod("onTtsCompleted", null)
+
+            releaseSpeechRecognizer(notifyStopped = false)
             val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
             speechRecognizer = recognizer
             isListeningActive = true
             recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    voiceChannel?.invokeMethod("onSttReady", null)
+                }
+
+                override fun onBeginningOfSpeech() {
+                    voiceChannel?.invokeMethod("onSttSpeechDetected", null)
+                }
+
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
+
+                override fun onEndOfSpeech() {
+                    voiceChannel?.invokeMethod("onSttProcessing", null)
+                }
 
                 override fun onError(error: Int) {
                     isListeningActive = false
+                    val isTimeout = error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                        error == SpeechRecognizer.ERROR_NO_MATCH
+                    val message = when (error) {
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        SpeechRecognizer.ERROR_NO_MATCH ->
+                            "No speech detected. Tap Retry to speak again."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                            "Microphone permission is required to listen."
+                        SpeechRecognizer.ERROR_AUDIO ->
+                            "Microphone audio error. Tap Retry to try again."
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                            "Speech service network error. Tap Retry or type your command."
+                        else ->
+                            "Could not recognize speech (code $error). Tap Retry or type your request."
+                    }
                     voiceChannel?.invokeMethod(
                         "onSttError",
-                        mapOf("message" to "Could not recognize speech (code $error). Try again or type your request.")
+                        mapOf(
+                            "message" to message,
+                            "code" to error,
+                            "isTimeout" to isTimeout
+                        )
                     )
                 }
 
@@ -321,14 +420,11 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
 
     override fun onStop() {
         // Stop active STT and TTS when backgrounded, keeping TTS initialized for resume.
-        if (isListeningActive || speechRecognizer != null) {
-            isListeningActive = false
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-            speechRecognizer = null
-            voiceChannel?.invokeMethod("onSttStopped", null)
-        }
+        releaseSpeechRecognizer(notifyStopped = true)
         pendingSpeechText = null
+        synchronized(ttsLock) {
+            activeUtteranceId = null
+        }
         tts?.stop()
         voiceChannel?.invokeMethod("onTtsCompleted", null)
         super.onStop()
@@ -339,6 +435,9 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         speechRecognizer?.destroy()
         speechRecognizer = null
         pendingSpeechText = null
+        synchronized(ttsLock) {
+            activeUtteranceId = null
+        }
         tts?.stop()
         tts?.shutdown()
         tts = null

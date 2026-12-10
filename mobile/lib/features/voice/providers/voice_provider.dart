@@ -12,12 +12,27 @@ import 'package:routewise/features/voice/domain/voice_intent_parser.dart';
 
 enum PendingClarificationAction { addStopOrNavigate, whyPlace }
 
+/// Explicit lifecycle states for the interactive voice-input session.
+enum VoiceInputStatus {
+  idle,
+  initializing,
+  listening,
+  speechDetected,
+  processing,
+  recognized,
+  timeout,
+  permissionDenied,
+  error,
+}
+
 @immutable
 class VoiceState {
   const VoiceState({
     this.isListening = false,
     this.isSpeaking = false,
     this.isMuted = false,
+    this.isSessionOpen = false,
+    this.inputStatus = VoiceInputStatus.idle,
     this.liveTranscript = '',
     this.lastAssistantReply = '',
     this.lastMentionedPlaceId,
@@ -30,6 +45,8 @@ class VoiceState {
   final bool isListening;
   final bool isSpeaking;
   final bool isMuted;
+  final bool isSessionOpen;
+  final VoiceInputStatus inputStatus;
   final String liveTranscript;
   final String lastAssistantReply;
   final String? lastMentionedPlaceId;
@@ -38,10 +55,18 @@ class VoiceState {
   final String? errorMessage;
   final bool micPermanentlyDenied;
 
+  /// True whenever the microphone is initializing, actively listening, or capturing speech.
+  bool get isMicActive =>
+      isListening ||
+      inputStatus == VoiceInputStatus.initializing ||
+      inputStatus == VoiceInputStatus.speechDetected;
+
   VoiceState copyWith({
     bool? isListening,
     bool? isSpeaking,
     bool? isMuted,
+    bool? isSessionOpen,
+    VoiceInputStatus? inputStatus,
     String? liveTranscript,
     String? lastAssistantReply,
     String? lastMentionedPlaceId,
@@ -57,6 +82,8 @@ class VoiceState {
       isListening: isListening ?? this.isListening,
       isSpeaking: isSpeaking ?? this.isSpeaking,
       isMuted: isMuted ?? this.isMuted,
+      isSessionOpen: isSessionOpen ?? this.isSessionOpen,
+      inputStatus: inputStatus ?? this.inputStatus,
       liveTranscript: liveTranscript ?? this.liveTranscript,
       lastAssistantReply: lastAssistantReply ?? this.lastAssistantReply,
       lastMentionedPlaceId: clearLastMentioned
@@ -86,24 +113,92 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   }) : _clock = clock ?? DateTime.now,
        super(const VoiceState()) {
     _engine.setCallbacks(
-      onSttResult: (transcript, isFinal, {confidence}) {
+      onSttReady: () {
         if (!mounted) return;
-        state = state.copyWith(
-          liveTranscript: transcript,
-          isListening: !isFinal,
-          clearError: true,
-        );
-        if (isFinal && transcript.trim().isNotEmpty) {
-          submitUtterance(transcript, confidence: confidence);
+        if (state.inputStatus == VoiceInputStatus.initializing ||
+            state.isListening) {
+          state = state.copyWith(
+            isListening: true,
+            inputStatus: VoiceInputStatus.listening,
+            clearError: true,
+          );
         }
       },
-      onSttError: (message) {
+      onSttSpeechDetected: () {
         if (!mounted) return;
-        state = state.copyWith(isListening: false, errorMessage: message);
+        if (state.isMicActive) {
+          state = state.copyWith(
+            isListening: true,
+            inputStatus: VoiceInputStatus.speechDetected,
+            clearError: true,
+          );
+        }
+      },
+      onSttProcessing: () {
+        if (!mounted) return;
+        if (state.isMicActive) {
+          state = state.copyWith(
+            isListening: false,
+            inputStatus: VoiceInputStatus.processing,
+            clearError: true,
+          );
+        }
+      },
+      onSttResult: (transcript, isFinal, {confidence}) {
+        if (!mounted) return;
+        final cleaned = transcript.trim();
+        if (!isFinal) {
+          state = state.copyWith(
+            liveTranscript: transcript,
+            isListening: true,
+            inputStatus: cleaned.isNotEmpty
+                ? VoiceInputStatus.speechDetected
+                : VoiceInputStatus.listening,
+            clearError: true,
+          );
+          return;
+        }
+        // Prevent duplicate final callbacks for the same listening turn.
+        if (_finalSubmittedForCurrentTurn) return;
+        _finalSubmittedForCurrentTurn = true;
+        if (cleaned.isEmpty) {
+          state = state.copyWith(
+            isListening: false,
+            inputStatus: VoiceInputStatus.timeout,
+            errorMessage: 'No speech detected. Tap Retry to speak again.',
+          );
+          return;
+        }
+        state = state.copyWith(
+          liveTranscript: cleaned,
+          isListening: false,
+          inputStatus: VoiceInputStatus.processing,
+          clearError: true,
+        );
+        submitUtterance(cleaned, confidence: confidence);
+      },
+      onSttError: (message, {isTimeout = false}) {
+        if (!mounted) return;
+        final isPermError = message.toLowerCase().contains('permission');
+        state = state.copyWith(
+          isListening: false,
+          inputStatus: isTimeout
+              ? VoiceInputStatus.timeout
+              : (isPermError
+                    ? VoiceInputStatus.permissionDenied
+                    : VoiceInputStatus.error),
+          errorMessage: message,
+        );
       },
       onSttStopped: () {
         if (!mounted) return;
-        state = state.copyWith(isListening: false);
+        final nextStatus =
+            (state.inputStatus == VoiceInputStatus.initializing ||
+                state.inputStatus == VoiceInputStatus.listening ||
+                state.inputStatus == VoiceInputStatus.speechDetected)
+            ? VoiceInputStatus.idle
+            : state.inputStatus;
+        state = state.copyWith(isListening: false, inputStatus: nextStatus);
       },
       onTtsStateChanged: (speaking) {
         if (!mounted) return;
@@ -118,7 +213,15 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
   final DateTime Function() _clock;
   final Duration contextTtl;
   final Set<String> _announcedPlaceIds = <String>{};
+  final Set<String> _spokenTurnBuckets = <String>{};
   DateTime? _lastAutoAnnouncementAt;
+  DateTime? _lastTurnAnnouncementAt;
+  int _sessionToken = 0;
+  bool _isStartingListening = false;
+  bool _finalSubmittedForCurrentTurn = false;
+  bool _isProcessingUtterance = false;
+  String? _lastSubmittedNormalized;
+  DateTime? _lastSubmittedAt;
 
   Duration _autoAnnouncementCooldown(String alertFrequency) {
     switch (alertFrequency.toLowerCase()) {
@@ -143,6 +246,42 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     );
   }
 
+  /// Builds a rich, honest spoken description including name, category, distance,
+  /// detour distance, additional travel time, and recommendation reason when available.
+  String buildRecommendationAnnouncement(
+    RecommendationItem item, {
+    required bool isDestinationMode,
+  }) {
+    final place = item.place;
+    final cat = place.category.replaceAll('_', ' ');
+    final prefix = isDestinationMode
+        ? 'Along your route'
+        : 'Recommended nearby';
+    final parts = <String>['$prefix: ${place.name}, $cat'];
+
+    if (place.distanceMeters != null && place.distanceMeters! > 0) {
+      parts.add('${place.formattedDistance} away');
+    }
+    if (item.detourMinutes != null && item.detourMinutes! >= 0) {
+      final mins = item.detourMinutes!.round();
+      final minText = mins <= 1
+          ? 'about 1 minute extra'
+          : '$mins minutes extra';
+      if (item.detourDistanceMeters != null && item.detourDistanceMeters! > 0) {
+        final distKm = item.detourDistanceMeters! < 1000
+            ? '${item.detourDistanceMeters!.round()} meters detour'
+            : '${(item.detourDistanceMeters! / 1000.0).toStringAsFixed(1)} kilometers detour';
+        parts.add('$distKm, $minText');
+      } else {
+        parts.add(minText);
+      }
+    }
+    if (item.reasons.isNotEmpty) {
+      parts.add(item.reasons.first);
+    }
+    return '${parts.join('. ')}.';
+  }
+
   /// Automatically announces the top newly eligible recommendation via TTS
   /// with per-place deduplication, frequency cooldown, mute/settings respect,
   /// and zero interference with active listening or speech.
@@ -154,9 +293,15 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     if (items.isEmpty) return false;
     final prefs = _ref.read(preferencesProvider).preferences;
     if (!prefs.voiceAlertsEnabled || state.isMuted) return false;
-    if (state.isListening || state.isSpeaking) return false;
+    if (state.isMicActive || state.isSpeaking) return false;
 
     final now = _clock();
+    // Yield to active turn-by-turn navigation prompts for 12 seconds.
+    if (_lastTurnAnnouncementAt != null &&
+        now.difference(_lastTurnAnnouncementAt!) <
+            const Duration(seconds: 12)) {
+      return false;
+    }
     final cooldown = _autoAnnouncementCooldown(prefs.alertFrequency);
     if (_lastAutoAnnouncementAt != null &&
         now.difference(_lastAutoAnnouncementAt!) < cooldown) {
@@ -171,60 +316,208 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     _announcedPlaceIds.add(candidate.place.placeId);
     _lastAutoAnnouncementAt = now;
 
-    final place = candidate.place;
-    final cat = place.category.replaceAll('_', ' ');
-    final distOrDetour =
-        candidate.detourPreviewLabel ?? place.formattedDistance;
-    final isDriving = speedKmh != null && speedKmh >= 20.0;
-    final message = isDriving
-        ? '${isDestinationMode ? 'Along your route' : 'Nearby'}: ${place.name}, $distOrDetour.'
-        : '${isDestinationMode ? 'Recommended along your route' : 'Recommended nearby'}: ${place.name}, $cat, $distOrDetour.'
-              '${candidate.reasons.isNotEmpty ? ' ${candidate.reasons.first}.' : ''}';
+    final message = buildRecommendationAnnouncement(
+      candidate,
+      isDestinationMode: isDestinationMode,
+    );
 
-    await _reply(message, mentionedPlaceId: place.placeId);
+    await _reply(message, mentionedPlaceId: candidate.place.placeId);
     return true;
   }
 
-  /// Speaks a concise summary when the user taps a recommendation card.
+  /// Announces stopover or route-change events (added/arrived/removed/rerouted).
+  Future<bool> announceJourneyEvent({
+    required String eventId,
+    required String message,
+  }) async {
+    final prefs = _ref.read(preferencesProvider).preferences;
+    if (!prefs.voiceAlertsEnabled || state.isMuted || state.isMicActive) {
+      return false;
+    }
+    if (!_spokenTurnBuckets.add('event:$eventId')) return false;
+    _lastTurnAnnouncementAt = _clock();
+    if (state.isSpeaking) await _engine.stopSpeaking();
+    await _reply(message);
+    return true;
+  }
+
+  /// Speaks a detailed summary when the user taps a recommendation card.
   Future<void> announceSelectedPlace(RecommendationItem item) async {
     final prefs = _ref.read(preferencesProvider).preferences;
-    if (!prefs.voiceAlertsEnabled || state.isMuted || state.isListening) {
+    if (!prefs.voiceAlertsEnabled || state.isMuted || state.isMicActive) {
       return;
     }
     if (state.isSpeaking) {
       await _engine.stopSpeaking();
     }
-    final place = item.place;
-    final distOrDetour = item.detourPreviewLabel ?? place.formattedDistance;
-    final reason = item.reasons.isNotEmpty ? ' ${item.reasons.first}.' : '';
-    await _reply(
-      '${place.name}, ${place.category.replaceAll('_', ' ')}, $distOrDetour.$reason',
-      mentionedPlaceId: place.placeId,
+    final isDest = _ref.read(destinationProvider).isActive;
+    final message = buildRecommendationAnnouncement(
+      item,
+      isDestinationMode: isDest,
+    );
+    await _reply(message, mentionedPlaceId: item.place.placeId);
+  }
+
+  /// Priority spoken turn-by-turn instruction at approach thresholds (500m, 150m, 40m).
+  /// Preempts lower-priority POI announcements and deduplicates per step+threshold.
+  Future<bool> announceTurnInstruction({
+    required String stepKey,
+    required String instruction,
+    required double? distanceMeters,
+    bool isDestinationReached = false,
+  }) async {
+    final prefs = _ref.read(preferencesProvider).preferences;
+    if (!prefs.voiceAlertsEnabled || state.isMuted || state.isMicActive) {
+      return false;
+    }
+
+    if (isDestinationReached) {
+      const arrivalKey = 'destination_reached';
+      if (!_spokenTurnBuckets.add(arrivalKey)) return false;
+      _lastTurnAnnouncementAt = _clock();
+      if (state.isSpeaking) await _engine.stopSpeaking();
+      await _reply('You have reached your destination.');
+      return true;
+    }
+
+    String? bucket;
+    String prefix;
+    if (distanceMeters == null) {
+      bucket = 'start';
+      prefix = '';
+    } else if (distanceMeters <= 45) {
+      bucket = 'now';
+      prefix = 'Now, ';
+    } else if (distanceMeters <= 160) {
+      bucket = '150m';
+      prefix = 'In ${(distanceMeters / 10).round() * 10} meters, ';
+    } else if (distanceMeters <= 520) {
+      bucket = '500m';
+      prefix = 'In ${(distanceMeters / 50).round() * 50} meters, ';
+    } else {
+      return false;
+    }
+
+    final dedupeKey = '$stepKey:$bucket';
+    if (!_spokenTurnBuckets.add(dedupeKey)) return false;
+
+    _lastTurnAnnouncementAt = _clock();
+    if (state.isSpeaking) await _engine.stopSpeaking();
+    await _reply('$prefix$instruction');
+    return true;
+  }
+
+  void resetTurnAnnouncements() {
+    _spokenTurnBuckets.clear();
+    _lastTurnAnnouncementAt = null;
+  }
+
+  /// Called automatically when the user opens the voice-input sheet.
+  /// Stops active TTS and begins listening immediately without an extra tap.
+  Future<void> beginVoiceInputSession() async {
+    _sessionToken += 1;
+    _lastSubmittedNormalized = null;
+    _lastSubmittedAt = null;
+    state = state.copyWith(isSessionOpen: true, clearError: true);
+    await startListeningSession();
+  }
+
+  /// Called when the voice-input sheet closes to release microphone resources.
+  Future<void> endVoiceInputSession() async {
+    _sessionToken += 1;
+    if (!mounted) {
+      _isStartingListening = false;
+      await _engine.stopListening();
+      return;
+    }
+    final shouldRelease = state.isMicActive || _isStartingListening;
+    _isStartingListening = false;
+    if (shouldRelease) {
+      await _engine.stopListening();
+    }
+    if (!mounted) return;
+    state = state.copyWith(
+      isSessionOpen: false,
+      isListening: false,
+      inputStatus: VoiceInputStatus.idle,
     );
   }
 
-  Future<void> toggleListening() async {
-    if (state.isListening) {
-      await _engine.stopListening();
-      state = state.copyWith(isListening: false);
-      return;
-    }
-    await stopSpeaking();
-    state = state.copyWith(
-      isListening: true,
-      liveTranscript: '',
-      micPermanentlyDenied: false,
-      clearError: true,
-    );
-    final res = await _engine.startListening();
-    if (!mounted) return;
-    if (!res.started) {
+  /// Starts speech recognition cleanly after stopping any active TTS playback.
+  Future<void> startListeningSession() async {
+    if (_isStartingListening) return;
+    _isStartingListening = true;
+    final token = _sessionToken;
+    _finalSubmittedForCurrentTurn = false;
+
+    try {
+      await stopSpeaking();
+      if (!mounted || token != _sessionToken) return;
       state = state.copyWith(
         isListening: false,
-        micPermanentlyDenied: res.permanentlyDenied,
-        errorMessage: res.error ?? 'Microphone unavailable.',
+        inputStatus: VoiceInputStatus.initializing,
+        liveTranscript: '',
+        micPermanentlyDenied: false,
+        clearError: true,
       );
+      final res = await _engine.startListening();
+      if (!mounted || token != _sessionToken) {
+        if (res.started) {
+          await _engine.stopListening();
+        }
+        return;
+      }
+      if (!res.started) {
+        final errText = res.error ?? 'Microphone unavailable.';
+        final isPermDenied =
+            res.permanentlyDenied ||
+            errText.toLowerCase().contains('permission');
+        state = state.copyWith(
+          isListening: false,
+          inputStatus: isPermDenied
+              ? VoiceInputStatus.permissionDenied
+              : VoiceInputStatus.error,
+          micPermanentlyDenied: res.permanentlyDenied,
+          errorMessage: errText,
+        );
+        return;
+      }
+      if (state.inputStatus == VoiceInputStatus.initializing) {
+        state = state.copyWith(
+          isListening: true,
+          inputStatus: VoiceInputStatus.listening,
+          clearError: true,
+        );
+      }
+    } finally {
+      _isStartingListening = false;
     }
+  }
+
+  /// Manual stop/cancel control that immediately releases the microphone.
+  Future<void> cancelListening() async {
+    _sessionToken += 1;
+    _isStartingListening = false;
+    await _engine.stopListening();
+    if (!mounted) return;
+    state = state.copyWith(
+      isListening: false,
+      inputStatus: VoiceInputStatus.idle,
+      clearError: true,
+    );
+  }
+
+  /// Retries microphone listening after a timeout, error, or permission grant.
+  Future<void> retryListening() async {
+    await startListeningSession();
+  }
+
+  Future<void> toggleListening() async {
+    if (state.isMicActive) {
+      await cancelListening();
+      return;
+    }
+    await startListeningSession();
   }
 
   Future<bool> openAppSettings() async {
@@ -256,6 +549,12 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
         .preferences
         .voiceAlertsEnabled;
     if (voiceEnabled && !state.isMuted && message.trim().isNotEmpty) {
+      // Ensure microphone is stopped before TTS speaks so output is never captured as speech.
+      if (state.isMicActive) {
+        await _engine.stopListening();
+        if (!mounted) return;
+        state = state.copyWith(isListening: false);
+      }
       state = state.copyWith(isSpeaking: true);
       final ok = await _engine.speak(message);
       if (!ok && mounted) {
@@ -320,58 +619,89 @@ class VoiceNotifier extends StateNotifier<VoiceState> {
     final cleaned = transcript.trim();
     if (cleaned.isEmpty) return;
 
-    state = state.copyWith(
-      liveTranscript: cleaned,
-      isListening: false,
-      clearError: true,
-    );
-
-    if (confidence != null && confidence < 0.5) {
-      await _reply(
-        'I was not confident about what I heard. Could you please repeat that?',
-      );
+    // Prevent concurrent or rapid duplicate submissions of the same accepted utterance.
+    final normalized = cleaned.toLowerCase();
+    final now = _clock();
+    if (_isProcessingUtterance) return;
+    if (_lastSubmittedNormalized == normalized &&
+        _lastSubmittedAt != null &&
+        now.difference(_lastSubmittedAt!) <
+            const Duration(milliseconds: 1500)) {
       return;
     }
 
-    final parsed = parser.parse(cleaned);
-    final destState = _ref.read(destinationProvider);
-    final destNotifier = _ref.read(destinationProvider.notifier);
-    final exploreNotifier = _ref.read(exploreProvider.notifier);
-    final journeyState = _ref.read(journeyProvider);
-    final journeyNotifier = _ref.read(journeyProvider.notifier);
+    _isProcessingUtterance = true;
 
-    // Handle follow-up to a pending clarification (e.g. user replied "the second one")
-    if (state.pendingAction != null &&
-        parsed.type == VoiceIntentType.unknown &&
-        (parsed.ordinalIndex != null || parsed.usesDeicticReference)) {
-      final resumedType =
-          state.pendingAction == PendingClarificationAction.addStopOrNavigate
-          ? VoiceIntentType.addStopOrNavigate
-          : VoiceIntentType.whyPlace;
-      await _executeIntent(
-        ParsedVoiceIntent(
-          type: resumedType,
-          rawTranscript: cleaned,
-          ordinalIndex: parsed.ordinalIndex,
-          usesDeicticReference: parsed.usesDeicticReference,
-        ),
-        destState: destState,
-        destNotifier: destNotifier,
-        exploreNotifier: exploreNotifier,
-        journeyState: journeyState,
-        journeyNotifier: journeyNotifier,
+    try {
+      if (state.isMicActive) {
+        await _engine.stopListening();
+      }
+      if (!mounted) return;
+      state = state.copyWith(
+        liveTranscript: cleaned,
+        isListening: false,
+        inputStatus: VoiceInputStatus.processing,
+        clearError: true,
       );
-      return;
-    }
 
-    await _executeIntent(
-      parsed,
-      destState: destState,
-      destNotifier: destNotifier,
-      exploreNotifier: exploreNotifier,
-      journeyState: journeyState,
-      journeyNotifier: journeyNotifier,
-    );
+      if (confidence != null && confidence < 0.5) {
+        await _reply(
+          'I was not confident about what I heard. Could you please repeat that?',
+        );
+        if (mounted && state.inputStatus == VoiceInputStatus.processing) {
+          state = state.copyWith(inputStatus: VoiceInputStatus.recognized);
+        }
+        return;
+      }
+
+      // Only record accepted utterances so a repeat after low-confidence rejection succeeds.
+      _lastSubmittedNormalized = normalized;
+      _lastSubmittedAt = now;
+
+      final parsed = parser.parse(cleaned);
+      final destState = _ref.read(destinationProvider);
+      final destNotifier = _ref.read(destinationProvider.notifier);
+      final exploreNotifier = _ref.read(exploreProvider.notifier);
+      final journeyState = _ref.read(journeyProvider);
+      final journeyNotifier = _ref.read(journeyProvider.notifier);
+
+      // Handle follow-up to a pending clarification (e.g. user replied "the second one")
+      if (state.pendingAction != null &&
+          parsed.type == VoiceIntentType.unknown &&
+          (parsed.ordinalIndex != null || parsed.usesDeicticReference)) {
+        final resumedType =
+            state.pendingAction == PendingClarificationAction.addStopOrNavigate
+            ? VoiceIntentType.addStopOrNavigate
+            : VoiceIntentType.whyPlace;
+        await _executeIntent(
+          ParsedVoiceIntent(
+            type: resumedType,
+            rawTranscript: cleaned,
+            ordinalIndex: parsed.ordinalIndex,
+            usesDeicticReference: parsed.usesDeicticReference,
+          ),
+          destState: destState,
+          destNotifier: destNotifier,
+          exploreNotifier: exploreNotifier,
+          journeyState: journeyState,
+          journeyNotifier: journeyNotifier,
+        );
+      } else {
+        await _executeIntent(
+          parsed,
+          destState: destState,
+          destNotifier: destNotifier,
+          exploreNotifier: exploreNotifier,
+          journeyState: journeyState,
+          journeyNotifier: journeyNotifier,
+        );
+      }
+      if (mounted && state.inputStatus == VoiceInputStatus.processing) {
+        state = state.copyWith(inputStatus: VoiceInputStatus.recognized);
+      }
+    } finally {
+      _isProcessingUtterance = false;
+    }
   }
 
   Future<void> _executeIntent(
