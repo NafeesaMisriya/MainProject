@@ -5,37 +5,47 @@ import '../auth/auth_provider.dart';
 import '../config/app_config.dart';
 import 'api_error.dart';
 
-/// Parsed response from `GET /v1/health`.
+/// Parsed response from `GET /v1/health` matching backend `HealthResponse`.
 class HealthStatus {
   const HealthStatus({
     required this.status,
-    required this.service,
+    required this.appName,
     required this.version,
     required this.environment,
     required this.database,
     required this.databaseEngine,
+    required this.googleMapsConfigured,
+    required this.googleNavigationSdkEnabled,
     this.requestId,
   });
 
   final String status;
-  final String service;
+  final String appName;
   final String version;
   final String environment;
   final String database;
   final String databaseEngine;
+  final bool googleMapsConfigured;
+  final bool googleNavigationSdkEnabled;
   final String? requestId;
 
   bool get isHealthy => status == 'ok' && database == 'ok';
 
-  factory HealthStatus.fromJson(Map<String, dynamic> json) {
+  factory HealthStatus.fromJson(
+    Map<String, dynamic> json, {
+    String? requestId,
+  }) {
     return HealthStatus(
       status: (json['status'] as String?) ?? 'unknown',
-      service: (json['service'] as String?) ?? 'routewise-v2-backend',
+      appName: (json['app_name'] as String?) ?? 'RouteWise v2',
       version: (json['version'] as String?) ?? 'unknown',
       environment: (json['environment'] as String?) ?? 'unknown',
       database: (json['database'] as String?) ?? 'unknown',
       databaseEngine: (json['database_engine'] as String?) ?? 'unknown',
-      requestId: json['request_id'] as String?,
+      googleMapsConfigured: (json['google_maps_configured'] as bool?) ?? false,
+      googleNavigationSdkEnabled:
+          (json['google_navigation_sdk_enabled'] as bool?) ?? false,
+      requestId: requestId ?? (json['request_id'] as String?),
     );
   }
 }
@@ -84,7 +94,10 @@ class RouteWiseApiClient {
       );
       final payload = response.data;
       if (payload is Map<String, dynamic> && payload.containsKey('status')) {
-        return HealthStatus.fromJson(payload);
+        return HealthStatus.fromJson(
+          payload,
+          requestId: response.headers.value('x-request-id'),
+        );
       }
       throw ApiError(
         errorCode: 'invalid_health_response',

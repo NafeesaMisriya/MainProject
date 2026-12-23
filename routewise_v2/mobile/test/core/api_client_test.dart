@@ -32,12 +32,17 @@ class _FakeHttpClientAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-ResponseBody _jsonResponse(Map<String, dynamic> body, int statusCode) {
+ResponseBody _jsonResponse(
+  Map<String, dynamic> body,
+  int statusCode, {
+  Map<String, List<String>> extraHeaders = const {},
+}) {
   return ResponseBody.fromString(
     jsonEncode(body),
     statusCode,
     headers: {
       Headers.contentTypeHeader: [Headers.jsonContentType],
+      ...extraHeaders,
     },
   );
 }
@@ -48,15 +53,22 @@ void main() {
       'attaches X-RouteWise-Client-Id in guest mode and Bearer when signed in',
       () async {
         final adapter = _FakeHttpClientAdapter((options) async {
-          return _jsonResponse({
-            'status': 'ok',
-            'service': 'routewise-v2-backend',
-            'version': '0.1.0',
-            'environment': 'development',
-            'database': 'ok',
-            'database_engine': 'sqlite',
-            'request_id': 'req-123',
-          }, 200);
+          return _jsonResponse(
+            {
+              'status': 'ok',
+              'app_name': 'RouteWise v2',
+              'version': '0.1.0',
+              'environment': 'development',
+              'database': 'ok',
+              'database_engine': 'sqlite',
+              'google_maps_configured': true,
+              'google_navigation_sdk_enabled': false,
+            },
+            200,
+            extraHeaders: {
+              'x-request-id': ['req-123'],
+            },
+          );
         });
 
         final dio = Dio(BaseOptions(baseUrl: 'https://api.routewise.test'))
@@ -84,7 +96,10 @@ void main() {
         // 1) Guest request sends client ID and NO Authorization header.
         final health = await client.checkHealth();
         expect(health.isHealthy, isTrue);
+        expect(health.appName, 'RouteWise v2');
         expect(health.databaseEngine, 'sqlite');
+        expect(health.googleMapsConfigured, isTrue);
+        expect(health.googleNavigationSdkEnabled, isFalse);
         expect(health.requestId, 'req-123');
         expect(
           adapter.capturedRequests.last.headers['X-RouteWise-Client-Id'],
@@ -123,12 +138,13 @@ void main() {
       final adapter = _FakeHttpClientAdapter((options) async {
         return _jsonResponse({
           'status': 'degraded',
-          'service': 'routewise-v2-backend',
+          'app_name': 'RouteWise v2',
           'version': '0.1.0',
           'environment': 'production',
           'database': 'unavailable',
           'database_engine': 'postgresql',
-          'request_id': 'req-503',
+          'google_maps_configured': true,
+          'google_navigation_sdk_enabled': false,
         }, 503);
       });
 

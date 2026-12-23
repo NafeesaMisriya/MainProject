@@ -23,11 +23,13 @@ void main() {
             backendHealthProvider.overrideWith(
               (ref) async => const HealthStatus(
                 status: 'ok',
-                service: 'routewise-v2-backend',
+                appName: 'RouteWise v2',
                 version: '0.1.0',
                 environment: 'development',
                 database: 'ok',
                 databaseEngine: 'sqlite',
+                googleMapsConfigured: true,
+                googleNavigationSdkEnabled: false,
               ),
             ),
           ],
@@ -104,11 +106,13 @@ void main() {
             backendHealthProvider.overrideWith(
               (ref) async => const HealthStatus(
                 status: 'ok',
-                service: 'routewise-v2-backend',
+                appName: 'RouteWise v2',
                 version: '0.1.0',
                 environment: 'development',
                 database: 'ok',
                 databaseEngine: 'sqlite',
+                googleMapsConfigured: true,
+                googleNavigationSdkEnabled: false,
               ),
             ),
           ],
