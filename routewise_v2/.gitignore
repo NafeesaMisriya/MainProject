@@ -1,0 +1,38 @@
+# RouteWise v2 — Strict Secret & Build Artifact Exclusions
+
+# Environment files & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Android signing, local SDK paths, Firebase & Google Maps keys (NEVER commit)
+mobile/android/local.properties
+mobile/android/key.properties
+mobile/android/app/google-services.json
+*.jks
+*.keystore
+
+# Python / Backend
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.db
+*.sqlite3
+
+# Flutter / Mobile
+mobile/.dart_tool/
+mobile/.packages
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/android/.gradle/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
