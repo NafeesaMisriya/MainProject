@@ -329,7 +329,11 @@ def filter_hard_eligibility(
     }
     diet_req = {d.strip().lower() for d in preferences.dietary_restrictions if d.strip()}
     corridor_half_width = preferences.max_detour_meters / (2.0 * config.corridor_tortuosity_kc)
-    m_ahead = 150.0 if movement_state == MovementState.MOVING else -50.0  # ALG-4
+    m_ahead = (
+        150.0
+        if (mode == TravelMode.DESTINATION_ACTIVE and movement_state == MovementState.MOVING)
+        else -50.0
+    )  # ALG-4: 150 m when actively moving, -50 m when stationary or previewing
 
     for cand in candidates:
         p = cand.place

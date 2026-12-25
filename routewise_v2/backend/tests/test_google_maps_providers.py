@@ -150,7 +150,7 @@ async def test_google_places_nearby_along_route_autocomplete_and_details() -> No
             )
         return httpx.Response(404, json={"error": {"status": "NOT_FOUND", "message": "Not found"}})
 
-    settings = _test_settings()
+    settings = _test_settings(google_route_matrix_enabled=True)
     guard = ProviderUsageGuard(settings)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
         client = GooglePlacesClient(settings, usage_guard=guard, http_client=http_client)
@@ -262,7 +262,7 @@ async def test_google_routes_alternatives_matrix_and_403_detour_fallback() -> No
             )
         return httpx.Response(404)
 
-    settings = _test_settings()
+    settings = _test_settings(google_route_matrix_enabled=True)
     guard = ProviderUsageGuard(settings)
     origin = LatLngPoint(latitude=9.9312, longitude=76.2673)
     dest = LatLngPoint(latitude=10.0261, longitude=76.3125)
@@ -317,6 +317,22 @@ async def test_google_routes_alternatives_matrix_and_403_detour_fallback() -> No
         assert detours_fallback["p_detour"].method == "compute_routes_fallback"
         assert detours_fallback["p_detour"].detour_distance_meters == 2200
         assert detours_fallback["p_detour"].detour_duration_seconds == 360
+
+        # 3) Matrix disabled (default for Demo Key) -> skips computeRouteMatrix completely (0 calls)
+        no_matrix_settings = _test_settings(google_route_matrix_enabled=False)
+        no_matrix_client = GoogleRoutesClient(
+            no_matrix_settings, usage_guard=guard, http_client=http_client
+        )
+        detours_direct = await no_matrix_client.compute_exact_detours(
+            origin=origin,
+            destination=dest,
+            base_distance_meters=12000,
+            base_duration_seconds=1200,
+            candidates=[cand],
+            user_key="guest:u1",
+        )
+        assert detours_direct["p_detour"].method == "compute_routes_fallback"
+        assert detours_direct["p_detour"].detour_duration_seconds == 360
 
 
 @pytest.mark.asyncio

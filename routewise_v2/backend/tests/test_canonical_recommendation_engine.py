@@ -267,6 +267,23 @@ def test_alg2_alg3_alg4_alg5_unknown_quality_unmapped_fuel_and_single_candidate(
     assert res_nodet.best_recommendation is not None
     assert res_nodet.best_recommendation.eligible_for_announcement is False
 
+    # 4) ALG-4: DESTINATION_PREVIEW keeps m_ahead = -50 m even if GPS reports moving
+    near_origin = CandidateInput(
+        place=_make_place("p_preview_near", "Origin Coffee", primary_type="cafe"),
+        corridor_distance_meters=40.0,
+        along_route_meters=-20.0,
+        detour_duration_seconds=60,
+        detour_distance_meters=150,
+    )
+    res_preview = evaluate_recommendations(
+        candidates=[near_origin],
+        mode=TravelMode.DESTINATION_PREVIEW,
+        movement_state=MovementState.MOVING,
+        preferences=UserPreferencesInput(preferred_categories=["cafes"]),
+        interest_profile=UserInterestProfileInput(status=ProfileStatus.EMPTY),
+    )
+    assert [r.place.place_id for r in res_preview.recommendations] == ["p_preview_near"]
+
 
 def test_personalisation_noisy_or_decay_dedupe_single_skip_and_sensitive_filter() -> None:
     now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)

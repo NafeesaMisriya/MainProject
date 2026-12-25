@@ -103,6 +103,21 @@ class _MapFirstTravelTab extends ConsumerStatefulWidget {
 class _MapFirstTravelTabState extends ConsumerState<_MapFirstTravelTab> {
   bool _initialExploreTriggered = false;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _initialExploreTriggered) return;
+      final loc = ref.read(locationProvider);
+      if (loc.hasUsableFix) {
+        _initialExploreTriggered = true;
+        ref
+            .read(travelSessionProvider.notifier)
+            .refreshRecommendations(fixOverride: loc.currentFix);
+      }
+    });
+  }
+
   Future<void> _openVoiceSheet() async {
     await showModalBottomSheet<void>(
       context: context,

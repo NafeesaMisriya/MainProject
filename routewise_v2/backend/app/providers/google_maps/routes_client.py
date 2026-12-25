@@ -367,53 +367,54 @@ class GoogleRoutesClient:
         if not candidates:
             return {}
 
-        matrix_batch = list(candidates[:max_matrix_candidates])
-        candidate_points = [
-            LatLngPoint(latitude=c.latitude, longitude=c.longitude) for c in matrix_batch
-        ]
+        if self._settings.google_route_matrix_enabled:
+            matrix_batch = list(candidates[:max_matrix_candidates])
+            candidate_points = [
+                LatLngPoint(latitude=c.latitude, longitude=c.longitude) for c in matrix_batch
+            ]
 
-        try:
-            leg_a = await self.compute_route_matrix(
-                origins=[origin],
-                destinations=candidate_points,
-                user_key=user_key,
-            )
-            leg_b = await self.compute_route_matrix(
-                origins=candidate_points,
-                destinations=[destination],
-                user_key=user_key,
-            )
-            by_dest_a = {el.destination_index: el for el in leg_a if el.origin_index == 0}
-            by_orig_b = {el.origin_index: el for el in leg_b if el.destination_index == 0}
+            try:
+                leg_a = await self.compute_route_matrix(
+                    origins=[origin],
+                    destinations=candidate_points,
+                    user_key=user_key,
+                )
+                leg_b = await self.compute_route_matrix(
+                    origins=candidate_points,
+                    destinations=[destination],
+                    user_key=user_key,
+                )
+                by_dest_a = {el.destination_index: el for el in leg_a if el.origin_index == 0}
+                by_orig_b = {el.origin_index: el for el in leg_b if el.destination_index == 0}
 
-            results: dict[str, ExactDetourResult] = {}
-            for idx, place in enumerate(matrix_batch):
-                el_a = by_dest_a.get(idx)
-                el_b = by_orig_b.get(idx)
-                if (
-                    el_a is not None
-                    and el_b is not None
-                    and el_a.ok
-                    and el_b.ok
-                    and el_a.distance_meters is not None
-                    and el_b.distance_meters is not None
-                    and el_a.duration_seconds is not None
-                    and el_b.duration_seconds is not None
-                ):
-                    total_dist = el_a.distance_meters + el_b.distance_meters
-                    total_dur = el_a.duration_seconds + el_b.duration_seconds
-                    results[place.place_id] = ExactDetourResult(
-                        place_id=place.place_id,
-                        detour_distance_meters=max(0, total_dist - base_distance_meters),
-                        detour_duration_seconds=max(0, total_dur - base_duration_seconds),
-                        leg_to_place_seconds=el_a.duration_seconds,
-                        method="route_matrix",
-                    )
-            return results
-        except ExternalProviderError as exc:
-            # Matrix unavailable/unauthorized on current key -> bounded computeRoutes fallback.
-            if not (exc.details and exc.details.get("authorization_error")):
-                return {}
+                results: dict[str, ExactDetourResult] = {}
+                for idx, place in enumerate(matrix_batch):
+                    el_a = by_dest_a.get(idx)
+                    el_b = by_orig_b.get(idx)
+                    if (
+                        el_a is not None
+                        and el_b is not None
+                        and el_a.ok
+                        and el_b.ok
+                        and el_a.distance_meters is not None
+                        and el_b.distance_meters is not None
+                        and el_a.duration_seconds is not None
+                        and el_b.duration_seconds is not None
+                    ):
+                        total_dist = el_a.distance_meters + el_b.distance_meters
+                        total_dur = el_a.duration_seconds + el_b.duration_seconds
+                        results[place.place_id] = ExactDetourResult(
+                            place_id=place.place_id,
+                            detour_distance_meters=max(0, total_dist - base_distance_meters),
+                            detour_duration_seconds=max(0, total_dur - base_duration_seconds),
+                            leg_to_place_seconds=el_a.duration_seconds,
+                            method="route_matrix",
+                        )
+                return results
+            except ExternalProviderError as exc:
+                # Matrix unavailable/unauthorized on current key -> bounded computeRoutes fallback.
+                if not (exc.details and exc.details.get("authorization_error")):
+                    return {}
 
         # Bounded computeRoutes fallback (M <= 3 per ALG-5)
         fallback_batch = list(candidates[:max_fallback_candidates])

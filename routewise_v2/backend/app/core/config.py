@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     google_maps_backend_api_key: SecretStr | None = None
     google_places_enabled: bool = True
     google_routes_enabled: bool = True
+    google_route_matrix_enabled: bool = False
     google_navigation_sdk_enabled: bool = False
 
     # Google API usage guard (conservative dev defaults; human-configurable)
