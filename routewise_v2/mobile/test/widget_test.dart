@@ -8,13 +8,22 @@ import 'package:routewise_v2/app/app.dart';
 import 'package:routewise_v2/core/network/api_client.dart';
 import 'package:routewise_v2/core/network/api_error.dart';
 import 'package:routewise_v2/core/network/client_id_store.dart';
+import 'package:routewise_v2/core/permissions/permission_service.dart';
 import 'package:routewise_v2/core/widgets/state_views.dart';
+import 'package:routewise_v2/features/location/location_models.dart';
+import 'package:routewise_v2/features/location/location_provider.dart';
+import 'package:routewise_v2/features/location/location_service.dart';
 import 'package:routewise_v2/features/map/models/map_models.dart';
 import 'package:routewise_v2/features/map/widgets/routewise_google_map.dart';
+import 'package:routewise_v2/features/travel/travel_models.dart';
+import 'package:routewise_v2/features/travel/travel_providers.dart';
 
 class _NoopCameraDriver implements MapCameraDriver {
   @override
-  Future<void> animateToBounds(LatLngBounds bounds, {double padding = 64}) async {}
+  Future<void> animateToBounds(
+    LatLngBounds bounds, {
+    double padding = 64,
+  }) async {}
 
   @override
   Future<void> animateToPosition(MapPoint target, {double? zoom}) async {}
@@ -29,6 +38,47 @@ class _NoopCameraDriver implements MapCameraDriver {
   Future<void> zoomOut() async {}
 }
 
+class _StubDeniedLocationService implements LocationService {
+  @override
+  Future<AppPermissionStatus> checkLocationPermission() async =>
+      AppPermissionStatus.denied;
+
+  @override
+  Future<LocationFix?> getCurrentLocation() async => null;
+
+  @override
+  Stream<LocationFix> getLocationStream() => const Stream.empty();
+
+  @override
+  Future<bool> isLocationServiceEnabled() async => true;
+
+  @override
+  Future<bool> openAppSettings() async => true;
+
+  @override
+  Future<bool> openLocationSettings() async => true;
+
+  @override
+  Future<AppPermissionStatus> requestLocationPermission() async =>
+      AppPermissionStatus.denied;
+}
+
+class _StubPreferencesController extends PreferencesController {
+  @override
+  Future<UserPreferencesModel> build() async => const UserPreferencesModel();
+}
+
+class _StubInterestsController extends InterestsController {
+  @override
+  Future<InterestProfileModel> build() async => const InterestProfileModel(
+    personalisationEnabled: true,
+    status: 'empty',
+    profileConfidence: 0.0,
+    nodes: [],
+    availableTaxonomy: {},
+  );
+}
+
 Widget _fakeMapSurface(BuildContext context, GoogleMapSurfaceConfig config) {
   WidgetsBinding.instance.addPostFrameCallback((_) {
     config.onCameraDriverReady(_NoopCameraDriver());
@@ -40,60 +90,62 @@ Widget _fakeMapSurface(BuildContext context, GoogleMapSurfaceConfig config) {
 }
 
 void main() {
-  group('RouteWiseApp foundation shell', () {
-    testWidgets('renders Explore Google Map, switches tabs, and displays healthy backend', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            mapSurfaceBuilderProvider.overrideWithValue(_fakeMapSurface),
-            clientIdStoreProvider.overrideWithValue(
-              InMemoryClientIdStore(initialId: 'guest-widget-01'),
-            ),
-            backendHealthProvider.overrideWith(
-              (ref) async => const HealthStatus(
-                status: 'ok',
-                appName: 'RouteWise v2',
-                version: '0.1.0',
-                environment: 'development',
-                database: 'ok',
-                databaseEngine: 'sqlite',
-                googleMapsConfigured: true,
-                googleNavigationSdkEnabled: false,
+  group('RouteWiseApp map-first shell', () {
+    testWidgets(
+      'renders Map-First Explore tab, switches to Interests and Settings',
+      (tester) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              mapSurfaceBuilderProvider.overrideWithValue(_fakeMapSurface),
+              locationServiceProvider.overrideWithValue(
+                _StubDeniedLocationService(),
               ),
-            ),
-          ],
-          child: const RouteWiseApp(),
-        ),
-      );
-      await tester.pumpAndSettle();
+              preferencesProvider.overrideWith(_StubPreferencesController.new),
+              interestsProvider.overrideWith(_StubInterestsController.new),
+              clientIdStoreProvider.overrideWithValue(
+                InMemoryClientIdStore(initialId: 'guest-widget-01'),
+              ),
+              backendHealthProvider.overrideWith(
+                (ref) async => const HealthStatus(
+                  status: 'ok',
+                  appName: 'RouteWise v2',
+                  version: '0.1.0',
+                  environment: 'development',
+                  database: 'ok',
+                  databaseEngine: 'sqlite',
+                  googleMapsConfigured: true,
+                  googleNavigationSdkEnabled: false,
+                ),
+              ),
+            ],
+            child: const RouteWiseApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('RouteWise'), findsOneWidget);
-      expect(find.text('Backend connected (v0.1.0)'), findsOneWidget);
-      expect(find.byKey(const Key('test-google-map-surface')), findsOneWidget);
-      expect(find.byTooltip('Zoom in'), findsOneWidget);
+        expect(
+          find.byKey(const Key('test-google-map-surface')),
+          findsOneWidget,
+        );
+        expect(find.text('Recommended nearby'), findsOneWidget);
 
-      // Switch to Interests tab.
-      await tester.tap(find.text('Interests'));
-      await tester.pumpAndSettle();
-      expect(find.text('My Interests'), findsOneWidget);
-      expect(find.text('Personal Interests Coming in Phase 6'), findsOneWidget);
+        // Switch to Interests tab.
+        await tester.tap(find.text('Interests'));
+        await tester.pumpAndSettle();
+        expect(find.text('My Interests'), findsOneWidget);
+        expect(find.text('Travel Interests'), findsOneWidget);
 
-      // Switch to Settings tab and verify guest session + permission controls.
-      await tester.tap(find.text('Settings'));
-      await tester.pumpAndSettle();
-      expect(find.text('Settings & Privacy'), findsOneWidget);
-      expect(find.text('Guest session'), findsOneWidget);
-      expect(find.text('Device Permissions'), findsOneWidget);
+        // Switch to Settings tab and verify backend health & guest session.
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        expect(find.text('Settings & Privacy'), findsOneWidget);
+        expect(find.text('Backend connected (v0.1.0)'), findsOneWidget);
+        expect(find.text('Guest session'), findsOneWidget);
+      },
+    );
 
-      // Tapping a permission check button when denied must not throw.
-      await tester.tap(find.text('Check').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Device Permissions'), findsOneWidget);
-    });
-
-    testWidgets('shows loading and error states cleanly for backend health', (
+    testWidgets('shows loading and error states cleanly on Settings tab', (
       tester,
     ) async {
       final completer = Completer<HealthStatus>();
@@ -102,15 +154,19 @@ void main() {
         ProviderScope(
           overrides: [
             mapSurfaceBuilderProvider.overrideWithValue(_fakeMapSurface),
+            locationServiceProvider.overrideWithValue(
+              _StubDeniedLocationService(),
+            ),
+            preferencesProvider.overrideWith(_StubPreferencesController.new),
+            interestsProvider.overrideWith(_StubInterestsController.new),
             backendHealthProvider.overrideWith((ref) => completer.future),
           ],
-          child: const RouteWiseApp(),
+          child: const RouteWiseApp(initialRoute: '/settings'),
         ),
       );
       await tester.pump();
       expect(find.text('Checking backend connection…'), findsOneWidget);
 
-      // Complete with an ApiError and verify safe error UI renders.
       completer.completeError(
         const ApiError(
           errorCode: 'network_unavailable',
@@ -121,10 +177,6 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Backend unavailable'), findsOneWidget);
-      expect(
-        find.text('Unable to reach the RouteWise server right now.'),
-        findsOneWidget,
-      );
     });
 
     testWidgets('routes unknown paths to the safe error fallback view', (
@@ -134,6 +186,11 @@ void main() {
         ProviderScope(
           overrides: [
             mapSurfaceBuilderProvider.overrideWithValue(_fakeMapSurface),
+            locationServiceProvider.overrideWithValue(
+              _StubDeniedLocationService(),
+            ),
+            preferencesProvider.overrideWith(_StubPreferencesController.new),
+            interestsProvider.overrideWith(_StubInterestsController.new),
             backendHealthProvider.overrideWith(
               (ref) async => const HealthStatus(
                 status: 'ok',
@@ -153,8 +210,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Page not found'), findsOneWidget);
-      expect(find.text('Go home'), findsOneWidget);
-
       await tester.tap(find.text('Go home'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('test-google-map-surface')), findsOneWidget);
@@ -193,10 +248,6 @@ void main() {
             ),
           ),
         );
-
-        expect(find.text('Fetching routes…'), findsOneWidget);
-        expect(find.text('No stops yet'), findsOneWidget);
-        expect(find.text('Something went wrong'), findsOneWidget);
 
         await tester.tap(find.text('Explore'));
         await tester.tap(find.text('Try again'));

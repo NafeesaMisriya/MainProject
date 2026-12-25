@@ -1,5 +1,5 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/auth/auth_provider.dart';
 import '../core/config/app_config.dart';
@@ -8,14 +8,19 @@ import '../core/network/api_error.dart';
 import '../core/permissions/permission_provider.dart';
 import '../core/permissions/permission_service.dart';
 import '../core/theme/app_colors.dart';
-import '../core/widgets/state_views.dart';
+import '../features/interests/interests_screen.dart';
+import '../features/location/location_provider.dart';
 import '../features/map/models/map_models.dart';
 import '../features/map/widgets/routewise_google_map.dart';
+import '../features/travel/travel_models.dart';
+import '../features/travel/travel_providers.dart';
+import '../features/travel/widgets/destination_search_bar.dart';
+import '../features/travel/widgets/travel_bottom_sheet.dart';
+import '../features/voice/voice_assistant_sheet.dart';
+import '../features/voice/voice_provider.dart';
 
-/// Top-level foundation shell for RouteWise v2.
-///
-/// Hosts the primary navigation tabs while later phases plug in Google Maps
-/// (Phase 3), Interests (Phase 6), Recommendations (Phase 8), and Voice (Phase 9).
+/// Top-level RouteWise v2 shell with Map-First Explore/Navigation, My Interests,
+/// and Settings & Privacy tabs.
 class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key, this.initialTabIndex = 0});
 
@@ -32,9 +37,10 @@ class _AppShellState extends ConsumerState<AppShell> {
   void initState() {
     super.initState();
     _selectedIndex = widget.initialTabIndex.clamp(0, 2);
-    Future<void>.microtask(() {
-      ref.read(authProvider.notifier).ensureInitialized();
-      ref.read(permissionProvider.notifier).refreshAll();
+    Future<void>.microtask(() async {
+      await ref.read(authProvider.notifier).ensureInitialized();
+      await ref.read(permissionProvider.notifier).refreshAll();
+      await ref.read(locationProvider.notifier).initializeAndTrack();
     });
   }
 
@@ -61,13 +67,15 @@ class _AppShellState extends ConsumerState<AppShell> {
     final titles = const ['RouteWise', 'My Interests', 'Settings & Privacy'];
 
     return Scaffold(
-      appBar: AppBar(title: Text(titles[_selectedIndex])),
+      appBar: _selectedIndex == 0
+          ? null
+          : AppBar(title: Text(titles[_selectedIndex])),
       body: SafeArea(
         child: IndexedStack(
           index: _selectedIndex,
           children: const [
-            _ExploreFoundationTab(),
-            _InterestsFoundationTab(),
+            _MapFirstTravelTab(),
+            InterestsScreen(),
             SettingsFoundationTab(),
           ],
         ),
@@ -85,27 +93,117 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 }
 
-class _ExploreFoundationTab extends ConsumerStatefulWidget {
-  const _ExploreFoundationTab();
+class _MapFirstTravelTab extends ConsumerStatefulWidget {
+  const _MapFirstTravelTab();
 
   @override
-  ConsumerState<_ExploreFoundationTab> createState() =>
-      _ExploreFoundationTabState();
+  ConsumerState<_MapFirstTravelTab> createState() => _MapFirstTravelTabState();
 }
 
-class _ExploreFoundationTabState extends ConsumerState<_ExploreFoundationTab> {
-  String? _selectedPlaceId;
+class _MapFirstTravelTabState extends ConsumerState<_MapFirstTravelTab> {
+  bool _initialExploreTriggered = false;
+
+  Future<void> _openVoiceSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const VoiceAssistantSheet(),
+    );
+  }
+
+  Future<void> _confirmAndAddStop(RecommendationItemModel item) async {
+    final detourLabel = item.detourDurationSeconds != null
+        ? ' (+${(item.detourDurationSeconds! / 60).round().clamp(1, 999)} min detour)'
+        : '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Add intermediate stop?'),
+        content: Text(
+          'Add ${item.place.name}$detourLabel to your journey? Your original destination will be preserved.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Add stop'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ref
+          .read(travelSessionProvider.notifier)
+          .addConfirmedStopToActiveJourney(item.place, item.canonicalCategory);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final healthAsync = ref.watch(backendHealthProvider);
-    final locationStatus = ref
-        .watch(permissionProvider)
-        .statusFor(AppPermission.locationForeground);
+    final location = ref.watch(locationProvider);
+    final session = ref.watch(travelSessionProvider);
+
+    // Automatically discover Explore recommendations as soon as first valid GPS fix arrives
+    ref.listen(locationProvider, (prev, next) {
+      final significantChanged =
+          next.lastSignificantFix != null &&
+          next.lastSignificantFix != prev?.lastSignificantFix;
+      if (next.hasUsableFix &&
+          (!_initialExploreTriggered || significantChanged)) {
+        _initialExploreTriggered = true;
+        ref
+            .read(travelSessionProvider.notifier)
+            .refreshRecommendations(fixOverride: next.currentFix);
+      }
+    });
+
+    // Proactively announce eligible top recommendations when appropriate
+    ref.listen(travelSessionProvider, (prev, next) {
+      if (next.bestRecommendation != null &&
+          next.bestRecommendation?.place.placeId !=
+              prev?.bestRecommendation?.place.placeId) {
+        ref.read(voiceProvider.notifier).maybeAnnounceProactively(next);
+      }
+    });
+
+    final markers = <MapPlaceMarker>[
+      for (final rec in session.recommendations)
+        MapPlaceMarker(
+          id: rec.place.placeId,
+          name: rec.place.name,
+          category: rec.canonicalCategory,
+          position: rec.place.point,
+          subtitle: rec.explanation,
+          distanceMeters: rec.gpsDistanceMeters,
+        ),
+      if (session.previewDestination != null)
+        MapPlaceMarker(
+          id: 'dest_${session.previewDestination!.placeId}',
+          name: session.previewDestination!.name,
+          category: 'Destination',
+          position: session.previewDestination!.point,
+        ),
+    ];
+
+    final polylines = <MapRoutePolyline>[
+      for (final r in session.routeAlternatives)
+        MapRoutePolyline(
+          id: r.routeId,
+          points: r.points,
+          isSelected: r.routeId == session.selectedRouteId,
+          label: r.summaryLabel,
+        ),
+    ];
 
     final mapState = MapViewState(
-      showMyLocationBlueDot: locationStatus.isGranted,
-      selectedPlaceId: _selectedPlaceId,
+      userLocation: location.currentFix?.point,
+      showMyLocationBlueDot: location.isPermissionGranted,
+      placeMarkers: markers,
+      routePolylines: polylines,
+      selectedPlaceId: session.selectedPlaceId,
     );
 
     return Stack(
@@ -113,38 +211,21 @@ class _ExploreFoundationTabState extends ConsumerState<_ExploreFoundationTab> {
         Positioned.fill(
           child: RouteWiseGoogleMap(
             state: mapState,
-            onPlaceSelected: (placeId) {
-              setState(() {
-                _selectedPlaceId = placeId;
-              });
-            },
+            onPlaceSelected: (placeId) =>
+                ref.read(travelSessionProvider.notifier).selectPlace(placeId),
+            onRouteSelected: (routeId) => ref
+                .read(travelSessionProvider.notifier)
+                .selectRouteAlternative(routeId),
           ),
         ),
         Positioned(
           top: AppSpacing.sm,
           left: AppSpacing.md,
           right: AppSpacing.md,
-          child: _BackendStatusCard(
-            healthAsync: healthAsync,
-            onRefresh: () => ref.invalidate(backendHealthProvider),
-          ),
+          child: DestinationSearchBar(onOpenVoice: _openVoiceSheet),
         ),
+        TravelBottomSheet(onConfirmAddStop: _confirmAndAddStop),
       ],
-    );
-  }
-}
-
-class _InterestsFoundationTab extends StatelessWidget {
-  const _InterestsFoundationTab();
-
-  @override
-  Widget build(BuildContext context) {
-    return const AppEmptyView(
-      icon: Icons.tune_rounded,
-      title: 'Personal Interests Coming in Phase 6',
-      message:
-          'You will be able to select travel categories, review inferred '
-          'interests with confidence scores, and toggle personalisation here.',
     );
   }
 }

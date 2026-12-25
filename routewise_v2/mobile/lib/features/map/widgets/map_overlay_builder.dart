@@ -96,4 +96,3 @@ abstract final class MapOverlayBuilder {
     return '${(meters / 1000).toStringAsFixed(1)} km';
   }
 }
-

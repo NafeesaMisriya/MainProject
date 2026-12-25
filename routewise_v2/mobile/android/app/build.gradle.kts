@@ -20,8 +20,9 @@ val googleMapsAndroidApiKey: String =
 
 android {
     namespace = "com.routewise.routewise_v2"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    compileSdk = 37
+    buildToolsVersion = "36.0.0"
+    ndkVersion = "30.0.16248370"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
