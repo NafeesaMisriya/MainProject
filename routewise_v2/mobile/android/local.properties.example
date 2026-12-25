@@ -1,0 +1,6 @@
+# Copy required values into android/local.properties (gitignored; NEVER commit real keys).
+sdk.dir=C:\\Users\\<you>\\AppData\\Local\\Android\\sdk
+flutter.sdk=C:\\path\\to\\flutter
+# Android-restricted Maps SDK for Android key ONLY (never put the backend key here).
+GOOGLE_MAPS_ANDROID_API_KEY=REPLACE_WITH_ANDROID_MAPS_SDK_KEY
+

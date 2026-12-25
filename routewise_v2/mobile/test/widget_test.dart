@@ -1,22 +1,53 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:routewise_v2/app/app.dart';
 import 'package:routewise_v2/core/network/api_client.dart';
 import 'package:routewise_v2/core/network/api_error.dart';
 import 'package:routewise_v2/core/network/client_id_store.dart';
 import 'package:routewise_v2/core/widgets/state_views.dart';
+import 'package:routewise_v2/features/map/models/map_models.dart';
+import 'package:routewise_v2/features/map/widgets/routewise_google_map.dart';
+
+class _NoopCameraDriver implements MapCameraDriver {
+  @override
+  Future<void> animateToBounds(LatLngBounds bounds, {double padding = 64}) async {}
+
+  @override
+  Future<void> animateToPosition(MapPoint target, {double? zoom}) async {}
+
+  @override
+  void dispose() {}
+
+  @override
+  Future<void> zoomIn() async {}
+
+  @override
+  Future<void> zoomOut() async {}
+}
+
+Widget _fakeMapSurface(BuildContext context, GoogleMapSurfaceConfig config) {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    config.onCameraDriverReady(_NoopCameraDriver());
+  });
+  return const ColoredBox(
+    key: Key('test-google-map-surface'),
+    color: Color(0xFFE5EEF0),
+  );
+}
 
 void main() {
   group('RouteWiseApp foundation shell', () {
-    testWidgets('renders Explore, switches tabs, and displays healthy backend', (
+    testWidgets('renders Explore Google Map, switches tabs, and displays healthy backend', (
       tester,
     ) async {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            mapSurfaceBuilderProvider.overrideWithValue(_fakeMapSurface),
             clientIdStoreProvider.overrideWithValue(
               InMemoryClientIdStore(initialId: 'guest-widget-01'),
             ),
@@ -40,10 +71,8 @@ void main() {
 
       expect(find.text('RouteWise'), findsOneWidget);
       expect(find.text('Backend connected (v0.1.0)'), findsOneWidget);
-      expect(
-        find.text('Google Maps Explorer Ready for Phase 3'),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('test-google-map-surface')), findsOneWidget);
+      expect(find.byTooltip('Zoom in'), findsOneWidget);
 
       // Switch to Interests tab.
       await tester.tap(find.text('Interests'));
@@ -72,6 +101,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            mapSurfaceBuilderProvider.overrideWithValue(_fakeMapSurface),
             backendHealthProvider.overrideWith((ref) => completer.future),
           ],
           child: const RouteWiseApp(),
@@ -103,6 +133,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            mapSurfaceBuilderProvider.overrideWithValue(_fakeMapSurface),
             backendHealthProvider.overrideWith(
               (ref) async => const HealthStatus(
                 status: 'ok',
@@ -126,10 +157,7 @@ void main() {
 
       await tester.tap(find.text('Go home'));
       await tester.pumpAndSettle();
-      expect(
-        find.text('Google Maps Explorer Ready for Phase 3'),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('test-google-map-surface')), findsOneWidget);
     });
   });
 

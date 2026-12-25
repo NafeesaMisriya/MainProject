@@ -35,7 +35,7 @@ function Invoke-Check {
         }
         $script:Results += [PSCustomObject]@{ Check = $Name; Status = "PASS" }
     } catch {
-        Write-Host "FAILED: $Name — $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "FAILED: $Name - $($_.Exception.Message)" -ForegroundColor Red
         $script:Results += [PSCustomObject]@{ Check = $Name; Status = "FAIL" }
         throw
     }
@@ -89,9 +89,11 @@ try {
         $FlutterCmd = Get-Command flutter -ErrorAction SilentlyContinue
         if (-not $FlutterCmd) {
             $CandidateBins = @(
-                $env:FLUTTER_BIN,
-                "C:\Users\Admin\Downloads\flutter_windows_3.50.2-stable\flutter\bin"
-            ) | Where-Object { $_ -and (Test-Path (Join-Path $_ "flutter.bat")) }
+                @(
+                    $env:FLUTTER_BIN,
+                    "C:\Users\Admin\Downloads\flutter_windows_3.50.2-stable\flutter\bin"
+                ) | Where-Object { $_ -and (Test-Path (Join-Path $_ "flutter.bat")) }
+            )
 
             if ($CandidateBins.Count -gt 0) {
                 $env:Path = "$($CandidateBins[0]);$env:Path"

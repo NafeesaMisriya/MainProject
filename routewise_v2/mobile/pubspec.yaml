@@ -15,6 +15,7 @@ dependencies:
   dio: ^5.11.1
   shared_preferences: ^2.5.6
   uuid: ^4.6.0
+  google_maps_flutter: ^2.20.1
 
 dev_dependencies:
   flutter_test:

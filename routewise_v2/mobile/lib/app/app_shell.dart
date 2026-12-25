@@ -9,6 +9,8 @@ import '../core/permissions/permission_provider.dart';
 import '../core/permissions/permission_service.dart';
 import '../core/theme/app_colors.dart';
 import '../core/widgets/state_views.dart';
+import '../features/map/models/map_models.dart';
+import '../features/map/widgets/routewise_google_map.dart';
 
 /// Top-level foundation shell for RouteWise v2.
 ///
@@ -83,35 +85,48 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 }
 
-class _ExploreFoundationTab extends ConsumerWidget {
+class _ExploreFoundationTab extends ConsumerStatefulWidget {
   const _ExploreFoundationTab();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final healthAsync = ref.watch(backendHealthProvider);
+  ConsumerState<_ExploreFoundationTab> createState() =>
+      _ExploreFoundationTabState();
+}
 
-    return Column(
+class _ExploreFoundationTabState extends ConsumerState<_ExploreFoundationTab> {
+  String? _selectedPlaceId;
+
+  @override
+  Widget build(BuildContext context) {
+    final healthAsync = ref.watch(backendHealthProvider);
+    final locationStatus = ref
+        .watch(permissionProvider)
+        .statusFor(AppPermission.locationForeground);
+
+    final mapState = MapViewState(
+      showMyLocationBlueDot: locationStatus.isGranted,
+      selectedPlaceId: _selectedPlaceId,
+    );
+
+    return Stack(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.md,
-            AppSpacing.md,
-            AppSpacing.md,
-            0,
+        Positioned.fill(
+          child: RouteWiseGoogleMap(
+            state: mapState,
+            onPlaceSelected: (placeId) {
+              setState(() {
+                _selectedPlaceId = placeId;
+              });
+            },
           ),
+        ),
+        Positioned(
+          top: AppSpacing.sm,
+          left: AppSpacing.md,
+          right: AppSpacing.md,
           child: _BackendStatusCard(
             healthAsync: healthAsync,
             onRefresh: () => ref.invalidate(backendHealthProvider),
-          ),
-        ),
-        const Expanded(
-          child: AppEmptyView(
-            icon: Icons.map_outlined,
-            title: 'Google Maps Explorer Ready for Phase 3',
-            message:
-                'The RouteWise v2 foundation is active. Live map rendering, '
-                'GPS tracking, and route-aware recommendations will connect here '
-                'in the next approved phases.',
           ),
         ),
       ],
